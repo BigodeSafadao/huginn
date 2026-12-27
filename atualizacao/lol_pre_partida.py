@@ -542,9 +542,11 @@ class ChampionData:
                 if not name or not rar or "kStatAnvil" in tags:
                     continue
                 icon = a.get("augmentLargeIconPath") or a.get("augmentSmallIconPath") or ""
+                desc = clean(re.sub(r"<[^>]+>", " ", str(a.get("descriptionTRA") or a.get("desc")
+                                                            or a.get("tooltip") or ""))).lower()
                 self.augments[int(a["id"])] = {
                     "id": int(a["id"]), "name": name, "key": a.get("augmentNameId") or "", "rarity": rar,
-                    "tags": tags, "icon": icon,
+                    "tags": tags, "icon": icon, "desc": desc,
                     # ARAM: Caos usa os IDs de 1000 para cima (a Arena usa os de baixo)
                     "mayhem": int(a["id"]) >= 1000 or "/Kiwi/" in icon}
         except Exception:
@@ -5270,6 +5272,83 @@ def augment_stats(db, queue=2400, current_patch=None):
     return rows, note, total
 
 
+def team_comp(champs, cids):
+    """Composição de um time a partir dos campeões (não muda durante a partida)."""
+    out = {"n": 0, "ad": 0, "ap": 0, "front": 0, "cc": 0, "heal": 0, "ranged": 0, "carry": 0, "tank": 0}
+    for c in cids or ():
+        ch = champs.by_key.get(int(c or 0))
+        if not ch:
+            continue
+        pr = champ_profile(ch)
+        cls = champ_class(ch)
+        out["n"] += 1
+        out["ad"] += pr["dmg"] == "AD"
+        out["ap"] += pr["dmg"] == "AP"
+        out["front"] += bool(pr["front"])
+        out["tank"] += cls == "TANQUE"
+        out["cc"] += bool(pr["cc"])
+        out["heal"] += (ch.get("id") in HEAL_CHAMPS) or cls == "ENCANTADOR"
+        out["ranged"] += float(((ch.get("stats") or {}).get("attackrange")) or 0) >= 425
+        out["carry"] += cls in ("ATIRADOR", "MAGO", "ASSASSINO AP", "ASSASSINO AD")
+    return out
+
+
+AUG_WORDS = {   # palavras da descrição da cartinha (pt-BR) -> o que ela faz
+    "armor": ("armadura",), "mr": ("resistência mágica",), "antiheal": ("feridas graves", "redução de cura"),
+    "true": ("dano verdadeiro", "vida máxima"), "tenacity": ("tenacidade", "imune a", "imunidade"),
+    "shield": ("escudo",), "heal": ("cura", "regener", "roubo de vida", "onivampirismo"),
+    "range": ("alcance",), "pen": ("penetração", "letalidade"),
+}
+
+
+def aug_comp_fit(info, my_cls, mine, allies, enemies):
+    """Quanto uma cartinha combina com ESTA partida (seu time x time inimigo), em pontos de vitória
+    (somados à estimativa da cartinha) e o porquê. Limitado a ±3 para não passar por cima dos dados."""
+    tags = set(info.get("tags") or [])
+    desc = info.get("desc") or ""
+    has = {k: any(w in desc for w in ws) for k, ws in AUG_WORDS.items()}
+    pts, why = 0.0, []
+    ne = enemies["n"] or 1
+    if enemies["n"]:
+        if enemies["ad"] >= 3 and (has["armor"] or "kResilience" in tags):
+            pts += 1.2 if has["armor"] else 0.6
+            why.append(f"contra {enemies['ad']} de dano físico")
+        if enemies["ap"] >= 3 and (has["mr"] or "kResilience" in tags):
+            pts += 1.2 if has["mr"] else 0.6
+            why.append(f"contra {enemies['ap']} de dano mágico")
+        if enemies["heal"] >= 2 and has["antiheal"]:
+            pts += 1.5
+            why.append(f"{enemies['heal']} inimigos curam")
+        if enemies["front"] >= 2 and (has["true"] or has["pen"]) and "kDamage" in tags:
+            pts += 1.0
+            why.append(f"{enemies['front']} inimigos resistentes")
+        if enemies["cc"] >= 3 and has["tenacity"]:
+            pts += 1.2
+            why.append("muito controle inimigo")
+        if enemies["ranged"] >= 4 and (has["shield"] or has["heal"] or "kSpeed" in tags):
+            pts += 0.6
+            why.append("inimigos de longa distância (poke)")
+        if enemies["carry"] >= 3 and "kResilience" in tags and my_cls in ("TANQUE", "LUTADOR", "MAGO DE BATALHA"):
+            pts += 0.5
+            why.append("muito dano inimigo para segurar")
+    if allies["n"]:
+        if allies["front"] == 0 and my_cls in ("TANQUE", "LUTADOR", "MAGO DE BATALHA") and "kResilience" in tags:
+            pts += 1.2
+            why.append("seu time não tem linha de frente")
+        if allies["carry"] >= 3 and "kAlly" in tags and my_cls in ("ENCANTADOR", "TANQUE"):
+            pts += 1.2
+            why.append(f"{allies['carry']} aliados que causam dano")
+        if allies["carry"] <= 1 and "kDamage" in tags and my_cls not in ("ENCANTADOR", "TANQUE"):
+            pts += 1.0
+            why.append("seu time tem pouco dano: o dano é com você")
+        if allies["heal"] == 0 and (has["heal"] or has["shield"]) and "kAlly" in tags:
+            pts += 0.8
+            why.append("ninguém cura no seu time")
+        if allies["front"] >= 2 and "kResilience" in tags and my_cls in ("ATIRADOR", "MAGO", "ASSASSINO AP", "ASSASSINO AD"):
+            pts -= 0.6                  # o time já tem quem segure: prefira dano
+    return max(-3.0, min(3.0, pts)), why[:2]
+
+
 def aug_pairs(m):
     """Pares de cartinhas do campeão nos dados da comunidade: {(a, b) ordenado: (vitória %, partidas)}."""
     out = {}
@@ -5313,11 +5392,30 @@ def aug_summary(champs, cid):
             "strong": strong, "top_combo": round(top_combo, 1), "base": base}
 
 
-def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=()):
+def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=(), enemies=()):
     """Melhores cartinhas para o seu campeão (e para cada aliado), separadas por raridade.
     Mistura: vitórias com o campeão > com a mesma classe > no geral, + o quanto a cartinha combina com a classe.
     picked: cartinhas que você JÁ pegou nesta partida — a lista passa a dar preferência ao que combina com elas."""
     picked = [int(p) for p in picked or () if p]
+    my_champ = champs.by_key.get(int(cid or 0)) or {}
+    comp_me = team_comp(champs, [a for a in allies or () if a and int(a) != int(cid or 0)])
+    comp_foe = team_comp(champs, enemies or ())
+    use_comp = bool(comp_foe["n"] or comp_me["n"]) and bool(my_champ)
+    my_cls = champ_class(my_champ) if my_champ else ""
+
+    def apply_comp(lst):
+        """Ajusta as cartinhas do SEU campeão à composição dos dois times (uma vez por partida)."""
+        if not use_comp:
+            return
+        for x in lst:
+            info = augs.get(x["id"]) or (getattr(champs, "augments", {}) or {}).get(x["id"]) or {}
+            d, why = aug_comp_fit(info, my_cls, my_champ, comp_me, comp_foe)
+            if d:
+                x["est"] = round(x["est"] + d, 1)
+                if "delta" in x:
+                    x["delta"] = round(x["delta"] + d, 1)
+                x["comp"] = round(d, 1)
+                x["comp_why"] = why
     augs = {a: v for a, v in (getattr(champs, "augments", {}) or {}).items() if v.get("mayhem")}
     patch = ".".join((champs.version or "").split(".")[:2]) or None
     rows, note, total = augment_stats(db, queue, patch)
@@ -5394,6 +5492,8 @@ def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=()):
                 x["with"] = pname
                 x["why"] = (f"com {pname} já pega, esta vence {wr0:.0f}% em {g0} jogos "
                             f"({'+' if est2 >= base else ''}{est2 - base:.1f})").replace(".", ",")
+        if c == int(cid or 0):
+            apply_comp(rows_)
         out = {}
         for rar in ("Prismático", "Ouro", "Prata"):
             lst = sorted((x for x in rows_ if x["rarity"] == rar), key=lambda x: (-x["est"], -x["games"]))
@@ -5463,6 +5563,8 @@ def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=()):
                 cand.append({"id": a, "name": info["name"], "rarity": rar, "tags": info["tags"],
                              "est": round(est, 1), "games": mg, "cls_games": cg, "all_games": gg, "conf": conf,
                              "why": " · ".join(why) or "sem partidas ainda (só pela afinidade)"})
+            if c == int(cid or 0):
+                apply_comp(cand)
             cand.sort(key=lambda x: (-x["est"], -x["games"], x["id"]))
             if c == int(cid or 0):
                 cand = [x for x in cand if x["id"] not in picked]
@@ -5488,6 +5590,7 @@ def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=()):
                 helpers.append({"cid": c, "name": champs.name(c), "aug": best, "aug_name": augs[best]["name"]})
     src = (getattr(champs, "mayhem_meta", {}) or {})
     return {"me": me, "team": team, "helpers": helpers, "note": note, "picks": total, "plan": plan,
+            "comp": {"me": comp_me, "foe": comp_foe, "used": use_comp},
             "picked": [{"id": p, "name": ((getattr(champs, "augments", {}) or {}).get(p) or {}).get("name", str(p)),
                         "rarity": ((getattr(champs, "augments", {}) or {}).get(p) or {}).get("rarity", "")}
                        for p in picked],
@@ -10878,7 +10981,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.8.0"
+APP_VERSION = "4.9.0"
 
 try:
     import pystray
@@ -14131,6 +14234,11 @@ class App:
             tk.Label(txt, text=x.get("why") or f"combina com {x['with']} (já pega)", bg=bg,
                      fg=GREEN if x.get("syn", 0) >= 0 else RED, font=(FONT_MED, 8, "bold"), anchor="w",
                      justify="left", wraplength=max(120, width - 90)).pack(fill="x", pady=(3, 0))
+        if x.get("comp_why"):
+            tk.Label(txt, text="Nesta partida: " + " · ".join(x["comp_why"]) +
+                     f" ({'+' if x.get('comp', 0) >= 0 else ''}{x.get('comp', 0):.1f})".replace(".", ","), bg=bg,
+                     fg=BLUE if x.get("comp", 0) > 0 else ORANGE, font=(FONT_MED, 8), anchor="w",
+                     justify="left", wraplength=max(120, width - 90)).pack(fill="x", pady=(2, 0))
         return r
 
     def augment_panel(self, parent, adv, my_cid, bg=SURFACE, width=900, compact=False):
@@ -14156,6 +14264,9 @@ class App:
                      bg=bg, fg=MUTED, font=(FONT, 9)).pack(anchor="w", pady=6)
             return box
         if not compact:
+            cs_ = self.comp_strip(box, adv, bg, width)
+            if cs_:
+                cs_.pack(fill="x", pady=(6, 0))
             self.picked_strip(box, adv, my_cid, bg, width).pack(fill="x", pady=(6, 0))
         cols = tk.Frame(box, bg=bg)
         cols.pack(fill="x", pady=(8, 0))
@@ -14304,6 +14415,30 @@ class App:
             for ch in w.winfo_children():
                 walk(ch)
         walk(widget)
+
+    def comp_strip(self, parent, adv, bg, width):
+        """Resumo do plano desta partida: o que os dois times têm e que mexeu nas cartinhas."""
+        c = adv.get("comp") or {}
+        if not c.get("used"):
+            return None
+        me, foe = c.get("me") or {}, c.get("foe") or {}
+        parts = []
+        if foe.get("n"):
+            dm = (f"{foe['ad']} físico · {foe['ap']} mágico")
+            extra = [f"{foe['heal']} curam" if foe.get("heal", 0) >= 2 else "",
+                     f"{foe['front']} resistentes" if foe.get("front", 0) >= 2 else "",
+                     "muito controle" if foe.get("cc", 0) >= 3 else ""]
+            parts.append("Inimigos: " + dm + "".join(f" · {e}" for e in extra if e))
+        if me.get("n"):
+            parts.append("Seu time: " + ("sem linha de frente" if not me.get("front") else
+                                         f"{me['front']} na linha de frente") + f" · {me.get('carry', 0)} que causam dano")
+        r = tk.Frame(parent, bg=mix(bg, BLUE, 0.07))
+        tk.Label(r, text="PLANO PARA ESTA PARTIDA", bg=mix(bg, BLUE, 0.07), fg=BLUE, font=(FONT_MED, 7, "bold"),
+                 padx=8, pady=3).pack(side="left", anchor="n")
+        tk.Label(r, text="   ".join(parts) + ".  Calculado uma vez pelos campeões dos dois times.",
+                 bg=mix(bg, BLUE, 0.07), fg=MUTED, font=(FONT, 8), anchor="w", justify="left",
+                 wraplength=max(200, width - 170), pady=3).pack(side="left", fill="x")
+        return r
 
     def picked_strip(self, parent, adv, cid, bg, width):
         """Faixa "Já peguei": as cartinhas marcadas (clique para desfazer)."""
@@ -14557,11 +14692,15 @@ class App:
         if v.get("queue") == 2400 and getattr(self.champs, "augments", None):
             try:
                 picked = self.picked_augs(v["cid"])
-                key = (v["cid"], tuple(v.get("allies") or []), len(self.champs.augments), tuple(picked))
+                ls = getattr(self, "_last_build_snap", None) or {}
+                foes = tuple(sorted(int(e.get("cid") or 0) for e in ls.get("enemies") or [] if e.get("cid"))) \
+                    if ls.get("cid") == v["cid"] else ()
+                allies_ = v.get("allies") or (ls.get("allies") if ls.get("cid") == v["cid"] else []) or []
+                key = (v["cid"], tuple(allies_), len(self.champs.augments), tuple(picked), foes)
                 cache = getattr(self, "_aug_adv", None)
                 if not cache or cache[0] != key or time.time() - cache[1] > 120:
                     cache = self._aug_adv = (key, time.time(), augment_advice(
-                        self.db, self.champs, v["cid"], v.get("allies") or [], picked=picked))
+                        self.db, self.champs, v["cid"], allies_, picked=picked, enemies=foes))
                 c = self.aram_card(root)
                 self.augment_panel(c, cache[2], v["cid"], width=max(700, box.winfo_width() - 60)).pack(fill="x")
             except Exception as e:
@@ -15338,6 +15477,10 @@ class App:
             tk.Label(txt, text=f"combina com {x['with']} (já pega)", bg=rbg, fg=GREEN if x.get("syn", 0) >= 0 else RED,
                      font=(FONT_MED, 7, "bold"), anchor="w", justify="left", wraplength=max(80, width - 72)
                      ).pack(fill="x", pady=(2, 0))
+        if x.get("comp_why"):
+            tk.Label(txt, text=" · ".join(x["comp_why"]), bg=rbg, fg=BLUE if x.get("comp", 0) > 0 else ORANGE,
+                     font=(FONT_MED, 7), anchor="w", justify="left", wraplength=max(80, width - 72)
+                     ).pack(fill="x", pady=(1, 0))
         return r
 
     def cards_block(self, parent, adv, cid, width):
@@ -15361,6 +15504,9 @@ class App:
             tk.Label(inner, text="Ainda não tenho a lista de cartinhas deste patch (abra o app com internet uma vez).",
                      bg=SURFACE, fg=MUTED, font=(FONT, 9)).pack(anchor="w", pady=(6, 0))
             return box
+        cs_ = self.comp_strip(inner, adv, SURFACE, width - 40)
+        if cs_:
+            cs_.pack(fill="x", pady=(6, 0))
         self.picked_strip(inner, adv, cid, SURFACE, width - 40).pack(fill="x", pady=(6, 0))
         cols = tk.Frame(inner, bg=SURFACE)
         cols.pack(fill="x", pady=(8, 0))
@@ -15550,12 +15696,14 @@ class App:
         adv = None
         if mayhem:
             picked = self.picked_augs(snap["cid"])
-            key = ("live", snap["cid"], tuple(snap.get("allies") or []), tuple(picked))
+            foes = tuple(sorted(int(e.get("cid") or 0) for e in snap.get("enemies") or [] if e.get("cid")))
+            key = ("live", snap["cid"], tuple(snap.get("allies") or []), tuple(picked), foes)
             cache = getattr(self, "_aug_live", None)
             if not cache or cache[0] != key:
                 try:
                     cache = self._aug_live = (key, time.time(), augment_advice(
-                        self.db, self.champs, snap["cid"], snap.get("allies") or [], top=3, picked=picked))
+                        self.db, self.champs, snap["cid"], snap.get("allies") or [], top=3, picked=picked,
+                        enemies=foes))
                 except Exception:
                     cache = None
             adv = cache[2] if cache else None
@@ -15563,6 +15711,7 @@ class App:
         # Só redesenha quando algo que você VÊ mudou. O ouro (muda todo segundo) só atualiza a barrinha.
         sig = (snap.get("cid"), tuple(snap.get("allies") or []), bool(adv), tuple(snap.get("path") or []),
                tuple(self.picked_augs(snap.get("cid"))),
+               tuple(sorted(int(e.get("cid") or 0) for e in snap.get("enemies") or [])),
                tuple((sw.get("out"), sw.get("in")) for sw in snap.get("swaps") or []),
                tuple(snap.get("optional") or []),
                tuple(sorted(snap.get("owned_ids") or [])), tuple((x[0], x[2]) for x in snap["active"]),

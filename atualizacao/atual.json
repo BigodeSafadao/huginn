@@ -1,12 +1,11 @@
 {
- "versao": "4.8.0",
+ "versao": "4.9.0",
  "arquivo": "lol_pre_partida.py",
- "sha256": "75b30ad12bfd6bdc78b8a44876c67205fd58e86c9e67c2d1164dfb1a13054983",
- "tamanho": 1254802,
+ "sha256": "2f777faced133fc989fc11f48bf2fda855bf8006c127c72968c5871ce8ec6ff0",
+ "tamanho": 1263182,
  "novidades": [
-  "Build: botão \"Não quero este item\" — o app recalcula e mostra o substituto e o motivo.",
-  "O substituto leva em conta a função do item, o dano e as curas dos inimigos e o que é mais usado com o seu campeão.",
-  "Item comprado fora da build entra no lugar do item recomendado mais parecido.",
-  "\"Voltar à build original\" desfaz as trocas."
+  "ARAM: Caos: plano de cartinhas para cada partida, pelo seu time e pelo time inimigo.",
+  "Cada cartinha mostra o motivo do ajuste (ex.: \"contra 4 de dano físico\", \"2 inimigos curam\").",
+  "O plano é calculado uma vez, pelos campeões dos dois times, sem ler a tela do jogo."
  ]
 }
