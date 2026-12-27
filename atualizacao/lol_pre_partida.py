@@ -8968,6 +8968,7 @@ class BuildAdvisor:
             "cid": prof.get("cid") or 0,
             "path": [int(i) for i in (self.base_build or [])],
             "optional": [int(i) for i in (getattr(self, "optional", None) or [])],
+            "swaps": list(getattr(self, "swaps", None) or []),
             "owned_ids": [int(i["id"]) for i in prof.get("items") or [] if i.get("id")],
             "allies": [int((self.champs.champ_for_player(p) or {}).get("key") or 0)
                        for p in data.get("allPlayers") or [] if p.get("team") == my_team and p is not me],
@@ -9057,6 +9058,128 @@ OBJ_SHORT = {"dragon": "Dragão", "elder": "Ancião", "grubs": "Larvas", "herald
 OBJ_COLOR = {"dragon": "#e0703a", "elder": "#b9c7d6", "grubs": "#a35cd6", "herald": "#7d5cd6", "baron": "#a35cd6"}
 
 
+ITEM_TAG_W = {"AttackSpeed": 3, "CriticalStrike": 3, "AbilityHaste": 2, "CooldownReduction": 2, "ManaRegen": 1.5,
+              "Mana": 1.5, "LifeSteal": 2, "SpellVamp": 2, "NonbootsMovement": 1.5, "Tenacity": 2, "OnHit": 2.5,
+              "MagicPenetration": 2.5, "ArmorPenetration": 2.5, "Aura": 1, "Active": 0.5, "HealthRegen": 1}
+
+
+def item_vector(it):
+    """Retrato numérico de um item (status + etiquetas + efeitos), para medir o quanto dois itens se parecem."""
+    v = {"ad": (it.get("ad") or 0) / 10, "ap": (it.get("ap") or 0) / 20, "hp": (it.get("hp") or 0) / 100,
+         "armor": (it.get("armor") or 0) / 10, "mr": (it.get("mr") or 0) / 10}
+    for t in it.get("tags") or []:
+        if t in ITEM_TAG_W:
+            v["t:" + t] = ITEM_TAG_W[t]
+    for e in it.get("effects") or []:
+        v["e:" + e] = 2.5
+    return v
+
+
+def item_similarity(a, b):
+    va, vb = item_vector(a), item_vector(b)
+    dot = sum(x * vb.get(k, 0) for k, x in va.items())
+    na = math.sqrt(sum(x * x for x in va.values())) or 1
+    nb = math.sqrt(sum(x * x for x in vb.values())) or 1
+    return dot / (na * nb)
+
+
+def rebuild_build(items, base, owned, rejected, dmg, enemies=(), pop=None, tank=False):
+    """Refaz a build da partida:
+    1) cada item que você recusou (e ainda não comprou) dá lugar ao melhor substituto;
+    2) item completo comprado FORA da build ocupa o lugar do item da build com função mais parecida.
+    Nota do substituto = parecido com o recusado (função) + o que a partida pede agora (dano dos inimigos,
+    curas, tanques) + o quanto ele é usado com o seu campeão - diferença de preço.
+    Devolve (nova build, trocas) — cada troca: {"out", "in", "why", "kind"}."""
+    pop = pop or {}
+    base = [int(i) for i in base or []]
+    owned_c = {canon_item(i, items) for i in owned or []}
+    rejected = {int(i) for i in rejected or []}
+    swaps = []
+    enemies = list(enemies or [])
+    n_ap = sum(1 for e in enemies if e.get("dmg") == "ap")
+    n_ad = len(enemies) - n_ap
+    healers = sum(1 for e in enemies if e.get("heal"))
+    tanky_ar = sum(1 for e in enemies if (e.get("armor") or 0) >= TANKY_ARMOR)
+    tanky_mr = sum(1 for e in enemies if (e.get("mr") or 0) >= TANKY_MR)
+    top_pop = max(pop.values()) if pop else 0
+
+    # 2) itens comprados fora da build (completos, sem botas): entram no lugar do mais parecido ainda não feito
+    for iid in owned or []:
+        c = canon_item(iid, items)
+        it = items.get(c) or {}
+        if not it.get("completed") or it.get("boots") or c in base:
+            continue
+        free = [b for b in base if b not in owned_c and not (items.get(b) or {}).get("boots")]
+        if not free:
+            continue
+        out = max(free, key=lambda b: item_similarity(it, items.get(b) or {}))
+        base[base.index(out)] = c
+        swaps.append({"out": out, "in": c, "kind": "comprou",
+                      "why": f"você comprou {it.get('name', '?')} fora da build: ele ocupa o lugar de "
+                             f"{(items.get(out) or {}).get('name', '?')} (função parecida)"})
+
+    # 1) recusados: escolhe o substituto
+    for k, r in enumerate(list(base)):
+        if r not in rejected or r in owned_c:
+            continue
+        ri = items.get(r) or {}
+        want_boots = bool(ri.get("boots"))
+        best = None
+        for c, it in items.items():
+            if c in base or c in rejected or c in owned_c or canon_item(c, items) != c:
+                continue
+            if want_boots:
+                if not it.get("boots"):
+                    continue
+            elif not it.get("completed") or it.get("hidden") or it.get("required_champion") or not it.get("sr"):
+                continue
+            if not want_boots:
+                # não troca para item do outro tipo de dano (AP por AD), a não ser item de defesa
+                defensive = (it.get("armor") or it.get("mr") or it.get("hp")) and not (it.get("ad") or it.get("ap"))
+                if dmg == "ap" and it.get("ad") and not it.get("ap"):
+                    continue
+                if dmg == "ad" and it.get("ap") and not it.get("ad"):
+                    continue
+                if defensive and not tank and not (ri.get("armor") or ri.get("mr") or ri.get("hp")):
+                    continue
+            sim = item_similarity(ri, it)
+            fit, why = 0.0, []
+            if enemies:
+                if n_ap >= 3 and it.get("mr"):
+                    fit += 0.8
+                    why.append(f"{n_ap} inimigos de dano mágico")
+                if n_ad >= 3 and it.get("armor"):
+                    fit += 0.8
+                    why.append(f"{n_ad} inimigos de dano físico")
+                if healers >= 2 and it.get("antiheal"):
+                    fit += 1.0
+                    why.append("corta a cura inimiga")
+                if dmg == "ad" and tanky_ar >= 2 and it.get("armorpen"):
+                    fit += 0.9
+                    why.append("inimigos com muita armadura")
+                if dmg == "ap" and tanky_mr >= 2 and it.get("magicpen"):
+                    fit += 0.9
+                    why.append("inimigos com muita resistência mágica")
+            p = (pop.get(c, 0) / top_pop) if top_pop else 0
+            price = abs((it.get("gold") or 0) - (ri.get("gold") or 0)) / 1000
+            score = 4 * sim + fit + 1.5 * p - 0.4 * price
+            if best is None or score > best[0]:
+                best = (score, c, sim, why, p)
+        if best:
+            _, c, sim, why, p = best
+            base[k] = c
+            parts = []
+            if sim >= 0.5:
+                parts.append("função parecida")
+            parts += why[:2]
+            if p >= 0.25:
+                parts.append("muito usado com o seu campeão")
+            swaps.append({"out": r, "in": c, "kind": "recusado",
+                          "why": f"no lugar de {ri.get('name', '?')}: {(items.get(c) or {}).get('name', '?')}"
+                                 + (f" ({', '.join(parts)})" if parts else "")})
+    return base, swaps
+
+
 class Builds:
     """Sua build base por campeão, salva em builds.json (mesma pasta do app)."""
 
@@ -9112,6 +9235,34 @@ class OverlayFeed:
     def reset(self):
         self.series = []          # (tempo de jogo, diferença de ouro)
         self.last_t = -1.0
+        self.rejected = {}        # campeão -> itens que você não quer nesta partida (clicou "não quero")
+
+    def reject(self, cid, iid):
+        cur = set(self.rejected.get(int(cid), set()))
+        cur.add(int(iid))
+        self.rejected = {**self.rejected, int(cid): cur}
+
+    def clear_rejects(self, cid=None):
+        self.rejected = {} if cid is None else {k: v for k, v in self.rejected.items() if k != int(cid)}
+
+    def item_pop(self, cid, mode, aram):
+        """Quantas vezes cada item aparece nas builds desse campeão no mesmo modo (para escolher substitutos)."""
+        key = ("pop", cid, mode, aram)
+        cache = self.__dict__.setdefault("_closing_cache", {})
+        if key in cache:
+            return cache[key]
+        I = self.champs.items
+        queues = (2400,) if mode == "KIWI" else (450,) if aram else (420, 440, 400, 430, 490)
+        cnt = Counter()
+        try:
+            for r in self.db.champ_builds_list(cid, queues, min_games=1, limit=40):
+                for x in str(r.get("items") or "").split(","):
+                    if x.strip().isdigit():
+                        cnt[canon_item(int(x), I)] += int(r.get("g") or 1)
+        except Exception:
+            pass
+        cache[key] = dict(cnt)
+        return cache[key]
 
     # Ouro GANHO estimado (não só o que já virou item). A API da partida só mostra o ouro do SEU
     # campeão; dos outros, dá para estimar pelo placar: farm, abates, assistências e objetivos.
@@ -9278,12 +9429,28 @@ class OverlayFeed:
                               candidates=([have_boots] if have_boots else []) + boots_seen(self.db, cid, self.champs.items))
         owned_c = [canon_item(i, self.champs.items) for i in owned]
         owned = owned + [i for i in owned_c if i not in owned]
-        nxt = next((i for i in base if i not in owned), None)
         mode = ((data.get("gameData") or {}).get("gameMode") or "").upper()
+        swaps = []
+        if base:
+            adv = coach.advisor
+            enemies = ((adv.snapshot or {}).get("enemies") or []) if adv else []
+            try:
+                prof_dmg = adv.damage_type(champ, adv.items_of(me)) if adv else "ad"
+            except Exception:
+                prof_dmg = "ad"
+            tank = bool((champ or {}).get("tags")) and (champ or {}).get("tags")[0] == "Tank"
+            try:
+                base, swaps = rebuild_build(self.champs.items, base, owned, self.rejected.get(cid, ()), prof_dmg,
+                                            enemies, self.item_pop(cid, mode, aram), tank)
+            except Exception as e:
+                swaps = [{"out": 0, "in": 0, "kind": "erro", "why": f"não consegui recalcular ({type(e).__name__})"}]
+        nxt = next((i for i in base if i not in owned), None)
         optional = self.closing_options(cid, base or [], mode, aram)
+        optional = [i for i in optional if i not in (base or []) and i not in self.rejected.get(cid, ())]
         if coach.advisor:
             coach.advisor.base_build = list(base or [])
             coach.advisor.optional = list(optional)
+            coach.advisor.swaps = swaps
         situ = []
         for ids in (coach.advisor.snapshot.get("active_ids") or []) if coach.advisor else []:
             for i in ids[:1]:
@@ -9299,7 +9466,8 @@ class OverlayFeed:
                      "low": min(self.series, key=lambda x: x[1]) if self.series else None},
             "objectives": objectives,
             "build": {"cid": cid, "champ": (champ or {}).get("name", ""), "base": base, "owned": owned,
-                      "next": nxt, "situational": situ[:3], "source": source, "optional": optional},
+                      "next": nxt, "situational": situ[:3], "source": source, "optional": optional,
+                      "swaps": swaps},
         }
 
 
@@ -10710,7 +10878,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.7.0"
+APP_VERSION = "4.8.0"
 
 try:
     import pystray
@@ -14978,6 +15146,54 @@ class App:
                  fg=SUBTLE, font=(FONT, 8), anchor="w").pack(fill="x", pady=(8, 0))
         return box
 
+    # ---------- "não quero este item": recalcula a build na hora ----------
+    def reject_build_item(self, iid, cid):
+        feed = getattr(getattr(self, "coach_thread", None), "feed", None)
+        if not feed or not iid or not cid:
+            return
+        feed.reject(cid, iid)
+        name = (self.champs.items.get(int(iid)) or {}).get("name", "item")
+        try:
+            self.status.config(text=f"Recalculando a build sem {name}…")
+        except Exception:
+            pass
+        self._build_sig = None
+        self.root.after(1500, lambda: self.status.config(text=f"Build recalculada sem {name}. "
+                                                              "Veja a troca embaixo da build."))
+
+    def restore_build(self, cid):
+        feed = getattr(getattr(self, "coach_thread", None), "feed", None)
+        if feed:
+            feed.clear_rejects(cid)
+        self._build_sig = None
+        try:
+            self.status.config(text="Voltando para a build recomendada original…")
+        except Exception:
+            pass
+
+    def item_menu(self, widget, iid, cid):
+        """Clique num item que ainda falta: menu com "Não quero este item"."""
+        name = (self.champs.items.get(int(iid)) or {}).get("name", "item")
+
+        def show(e):
+            m = tk.Menu(self.root, tearoff=0)
+            m.add_command(label=f"Não quero {name}: recalcular a build",
+                          command=lambda: self.reject_build_item(iid, cid))
+            try:
+                m.tk_popup(e.x_root, e.y_root)
+            finally:
+                m.grab_release()
+            return "break"
+        for w in [widget] + list(widget.winfo_children()):
+            try:
+                w.configure(cursor="hand2")
+            except tk.TclError:
+                pass
+            w.bind("<Button-1>", show)
+            w.bind("<Button-3>", show)
+            w.bind("<Enter>", lambda e: self.status.config(
+                text=f"{name}: clique se não quiser este item (a build é recalculada)"), add="+")
+
     def build_strip(self, parent, snap, width):
         """Faixa do topo (compacta): próximo item com barra de ouro ao vivo | caminho da build e opcionais."""
         I = self.champs.items
@@ -15017,6 +15233,10 @@ class App:
             lbl = tk.Label(txt, text="", bg=SURFACE, fg=MUTED, font=(FONT_MED, 8), anchor="w")
             lbl.pack(fill="x")
             self._hero = {"price": price, "bar": bar, "lbl": lbl}
+            nq = tk.Label(txt, text="Não quero este item", bg=mix(SURFACE, ORANGE, 0.14), fg=ORANGE,
+                          font=(FONT_MED, 8, "bold"), padx=8, pady=1, cursor="hand2")
+            nq.pack(anchor="w", pady=(4, 0))
+            nq.bind("<Button-1>", lambda e, i=nxt: self.reject_build_item(i, snap.get("cid")))
         else:
             tk.Label(left, text="Build recomendada completa!", bg=SURFACE, fg=GREEN,
                      font=(FONT_HEAD, 13, "bold")).pack(side="left")
@@ -15035,8 +15255,12 @@ class App:
             img = self.item_icon(iid, 32)
             if img:
                 tk.Label(fr, image=img, bg=SURFACE, bd=0).pack()
-            tk.Label(cell, text="feito" if d else "próximo" if iid == nxt else f"{k + 1}º", bg=SURFACE,
-                     fg=GREEN if d else ACCENT if iid == nxt else SUBTLE, font=(FONT_MED, 7)).pack(pady=(1, 0))
+            swapped = any(sw.get("in") == iid for sw in snap.get("swaps") or [])
+            tk.Label(cell, text="feito" if d else "próximo" if iid == nxt else ("novo" if swapped else f"{k + 1}º"),
+                     bg=SURFACE, fg=GREEN if d else ACCENT if iid == nxt else (ORANGE if swapped else SUBTLE),
+                     font=(FONT_MED, 7)).pack(pady=(1, 0))
+            if not d:
+                self.item_menu(fr, iid, snap.get("cid"))
         opt = [i for i in snap.get("optional") or [] if i in I and canon_item(i, I) not in owned][:3]
         if opt and len(path) >= 4:
             start = len(path) - len(opt)                 # opcionais exatamente embaixo dos últimos itens
@@ -15052,6 +15276,30 @@ class App:
                     lb = tk.Label(fr, image=img, bg=SURFACE, bd=0)
                     lb.pack()
                     lb.bind("<Enter>", lambda e, n=I[iid]["name"]: self.status.config(text=f"Opcional: {n}"))
+        swaps = [sw for sw in snap.get("swaps") or [] if sw.get("why")]
+        if swaps:
+            sr = tk.Frame(inner, bg=SURFACE)
+            sr.pack(fill="x", pady=(8, 0))
+            hd = tk.Frame(sr, bg=SURFACE)
+            hd.pack(fill="x")
+            tk.Label(hd, text="BUILD RECALCULADA", bg=SURFACE, fg=ORANGE, font=(FONT_MED, 7, "bold")).pack(side="left")
+            if any(sw.get("kind") == "recusado" for sw in swaps):
+                back = tk.Label(hd, text="Voltar à build original", bg=SURFACE, fg=ACCENT, font=(FONT_MED, 8),
+                                cursor="hand2")
+                back.pack(side="left", padx=10)
+                back.bind("<Button-1>", lambda e: self.restore_build(snap.get("cid")))
+            for sw in swaps[:4]:
+                ln = tk.Frame(sr, bg=SURFACE)
+                ln.pack(fill="x", pady=(3, 0))
+                for iid_, mark in ((sw.get("out"), False), (sw.get("in"), True)):
+                    if iid_ and iid_ in I:
+                        img = self.item_icon(iid_, 18)
+                        if img:
+                            tk.Label(ln, image=img, bg=SURFACE, bd=0).pack(side="left", padx=(0, 2))
+                        if not mark:
+                            tk.Label(ln, text="→", bg=SURFACE, fg=SUBTLE, font=(FONT_MED, 9)).pack(side="left", padx=2)
+                tk.Label(ln, text=sw["why"], bg=SURFACE, fg=MUTED, font=(FONT, 8), anchor="w", justify="left",
+                         wraplength=max(200, width - 120)).pack(side="left", padx=(6, 0))
         self.update_hero_gold(snap.get("gold", 0))
         return box
 
@@ -15315,6 +15563,7 @@ class App:
         # Só redesenha quando algo que você VÊ mudou. O ouro (muda todo segundo) só atualiza a barrinha.
         sig = (snap.get("cid"), tuple(snap.get("allies") or []), bool(adv), tuple(snap.get("path") or []),
                tuple(self.picked_augs(snap.get("cid"))),
+               tuple((sw.get("out"), sw.get("in")) for sw in snap.get("swaps") or []),
                tuple(snap.get("optional") or []),
                tuple(sorted(snap.get("owned_ids") or [])), tuple((x[0], x[2]) for x in snap["active"]),
                rv.get("time"), getattr(self, "_icons_gen", 0))
