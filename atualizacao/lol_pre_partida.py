@@ -10102,6 +10102,59 @@ class ToggleSwitch(tk.Canvas):
         self.create_oval(x, 3, x + h - 6, h - 3, fill=BG if on else MUTED, outline="")
 
 
+class ChevronButton(tk.Canvas):
+    """Botão redondo com uma seta desenhada (sem símbolo de fonte). Aberto: seta para cima (minimizar);
+    minimizado: seta para baixo (abrir). A seta gira suave quando muda; acende ao passar o mouse."""
+    SIZE = 26
+
+    def __init__(self, parent, bg, collapsed=False):
+        super().__init__(parent, width=self.SIZE, height=self.SIZE, bg=bg, highlightthickness=0, bd=0,
+                         cursor="hand2")
+        self._bg, self._hover = bg, False
+        self._angle = 180.0 if collapsed else 0.0
+        self.bind("<Enter>", lambda e=None: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda e=None: self._set_hover(False), add="+")
+        self._draw()
+
+    def _set_hover(self, on):
+        self._hover = on
+        self._draw()
+
+    def _draw(self):
+        s = self.SIZE
+        self.delete("all")
+        self.create_oval(1, 1, s - 2, s - 2, fill=mix(self._bg, ACCENT, 0.30 if self._hover else 0.12),
+                         outline=mix(self._bg, ACCENT, 0.55 if self._hover else 0.30))
+        a = math.radians(self._angle)
+        c, r = (s - 1) / 2, s * 0.17
+        pts = []
+        for dx, dy in ((-r, r * 0.55), (0, -r * 0.55), (r, r * 0.55)):     # "^" girado pelo ângulo
+            pts += [c + dx * math.cos(a) - dy * math.sin(a), c + dx * math.sin(a) + dy * math.cos(a)]
+        self.create_line(*pts, fill=ACCENT, width=2, capstyle="round", joinstyle="round")
+
+    def turn(self, collapsed, anim=True):
+        target = 180.0 if collapsed else 0.0
+        if not anim:
+            self._angle = target
+            self._draw()
+            return
+        start, tok = self._angle, object()
+        self._tok = tok
+
+        def step(i, n=12):
+            if getattr(self, "_tok", None) is not tok:
+                return
+            t = i / n
+            self._angle = start + (target - start) * (1 - (1 - t) ** 3)
+            try:
+                self._draw()
+            except tk.TclError:
+                return
+            if i < n:
+                self.after(16, step, i + 1)
+        step(1)
+
+
 def make_card(parent, title=None, icon=None, pad=14, bg=None):
     """Cartão com micro-borda. Devolve (cartão, corpo)."""
     bg = bg or SURFACE
@@ -11081,7 +11134,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.12.0"
+APP_VERSION = "4.12.1"
 
 try:
     import pystray
@@ -17253,36 +17306,43 @@ class App:
         tk.Label(cap, text=title.upper(), bg=cap["bg"], fg=MUTED, font=(FONT_MED, 9)).pack(side="left", padx=(16, 8),
                                                                                           pady=8)
         tk.Label(cap, text="minimizado", bg=cap["bg"], fg=SUBTLE, font=(FONT, 8)).pack(side="left")
-        plus = tk.Label(cap, text="+", bg=cap["bg"], fg=ACCENT, font=(FONT_HEAD, 13, "bold"), cursor="hand2", padx=10)
-        plus.pack(side="right", padx=(0, 6))
-        btn = tk.Label(place_on, text="–", bg=SURFACE if place_on is not self.hero else BG, fg=ACCENT,
-                       font=(FONT_HEAD, 16, "bold"), cursor="hand2", padx=8)
+        plus = ChevronButton(cap, cap["bg"], collapsed=True)
+        plus.pack(side="right", padx=(0, 10))
+        btn = ChevronButton(place_on, SURFACE if place_on is not self.hero else BG)
         def place_btn():
             if btn_bottom:                   # canto de baixo (o de cima já tem a legenda das medalhas)
                 btn.place(relx=1.0, rely=1.0, x=-22, y=-8, anchor="se")
-            else:
-                btn.place(relx=1.0, x=-22, y=10, anchor="ne")
-            btn.lift()
+            else:                            # no destaque do topo: abaixo do selo "partida ao vivo"
+                btn.place(relx=1.0, x=-22, y=58 if place_on is self.hero else 10, anchor="ne")
+            tk.Misc.lift(btn)
         place_btn()
 
-        def apply(collapsed, save=True):
+        # ordem original de cada peça dentro de quem a contém: ao voltar, ela entra no MESMO lugar
+        # (antes, voltava para o fim da página: o destaque do topo ia parar embaixo de tudo)
+        followers = {}
+        for w, mgr, info in infos:
+            if mgr == "pack":
+                sl = list(w.master.pack_slaves())
+                followers[w] = sl[sl.index(w) + 1:] if w in sl else []
+
+        def repack(w, info):
+            now = set(w.master.pack_slaves())
+            nxt = next((f for f in followers.get(w, []) if f in now), None)
+            w.pack(**info, **({"before": nxt} if nxt is not None else {}))
+
+        def set_state(collapsed):
             for w, mgr, info in infos:
                 try:
                     if collapsed:
                         (w.pack_forget if mgr == "pack" else w.grid_remove)()
                     elif mgr == "pack":
-                        w.pack(**info)
+                        repack(w, info)
                     else:
                         w.grid(**info)
                 except tk.TclError:
                     pass
-            if card is not None and card.winfo_manager() == "grid":     # bloco da grade: encolhe de verdade
-                try:
-                    card.grid_configure(sticky="new" if collapsed else "nsew")
-                except tk.TclError:
-                    pass
-            if has_head:                     # o bloco já tem título: só troca "–" por "+" no mesmo canto
-                btn.config(text="+" if collapsed else "–")
+            if has_head:                     # o bloco já tem título: a seta gira no mesmo canto
+                btn.turn(collapsed, anim=animating[0])
                 place_btn()
                 hd = getattr(card, "head", None)
                 if hd is not None:           # espaço embaixo do título para a borda não colar nele
@@ -17301,22 +17361,108 @@ class App:
             else:
                 cap.pack_forget()
                 place_btn()
+
+        def set_sticky(collapsed):
+            if card is not None and card.winfo_manager() == "grid":     # bloco da grade: encolhe de verdade
+                try:
+                    card.grid_configure(sticky="new" if collapsed else "nsew")
+                except tk.TclError:
+                    pass
+
+        def natural_height(frame):
+            """Altura que o cartão teria solto: soma das peças empilhadas + espaçamentos."""
+            total = 0
+            for sl in frame.pack_slaves():
+                pad = sl.pack_info().get("pady", 0)
+                if isinstance(pad, (tuple, list)):
+                    extra = sum(int(float(p)) for p in pad)
+                else:
+                    parts = str(pad).split()
+                    extra = sum(int(float(p)) for p in parts) if len(parts) == 2 else 2 * int(float(parts[0] or 0))
+                total += sl.winfo_reqheight() + extra
+            return max(24, total)
+
+        def save_state(collapsed, save):
             self._dash_coll[key] = (apply, collapsed)
             if save:
                 st = dict(self.cfg.get("dash_collapsed") or {})
                 if st.get(key) != collapsed:
                     st[key] = collapsed
                     self.cfg.set("dash_collapsed", st)
-        btn.bind("<Button-1>", lambda e: apply(not self._dash_coll.get(key, (None, False))[1]))
-        btn.bind("<Enter>", lambda e: self.status.config(text=f"Minimizar \"{title}\" no Painel"))
-        plus.bind("<Button-1>", lambda e: apply(False))
-        cap.bind("<Button-1>", lambda e: apply(False))
+
+        animating = [False]
+
+        def apply(collapsed, save=True, anim=False):
+            animating[0] = bool(anim)
+            if not anim or not self.dash_visible():
+                set_state(collapsed)
+                set_sticky(collapsed)
+                save_state(collapsed, save)
+                return
+            save_state(collapsed, save)
+            if card is None:                 # destaque do topo (desenho): a altura encolhe/cresce
+                full = int(float(self.hero.cget("height") or 250)) if not getattr(self, "_hero_full", None) \
+                    else self._hero_full
+                self._hero_full = full
+                if collapsed:
+                    smooth(self.hero, self.hero.winfo_height(), 1,
+                           done=lambda: (set_state(True), self.hero.configure(height=full)))
+                else:
+                    self.hero.configure(height=1)
+                    set_state(False)
+                    smooth(self.hero, 1, full, done=lambda: self.hero.configure(height=full))
+                return
+            h0 = card.winfo_height()
+            card.pack_propagate(False)
+            card.configure(height=h0)
+            if collapsed:
+                set_sticky(True)
+            set_state(collapsed)
+            card.update_idletasks()
+            h1 = natural_height(card)
+
+            def done():
+                try:
+                    card.pack_propagate(True)
+                    if not collapsed:
+                        set_sticky(False)
+                except tk.TclError:
+                    pass
+            smooth(card, h0, h1, done=done)
+
+        def smooth(widget, h0, h1, ms=220, done=None):
+            """Animação da altura (começa rápida e freia no fim), ~60 quadros por segundo."""
+            tok = object()
+            widget._dash_anim = tok
+            steps = max(2, ms // 16)
+
+            def step(i):
+                if getattr(widget, "_dash_anim", None) is not tok:
+                    return
+                t = i / steps
+                e = 1 - (1 - t) ** 3
+                try:
+                    widget.configure(height=max(1, round(h0 + (h1 - h0) * e)))
+                except tk.TclError:
+                    return
+                if i < steps:
+                    self.root.after(16, step, i + 1)
+                elif done:
+                    done()
+            step(1)
+
+        btn.bind("<Button-1>", lambda e: apply(not self._dash_coll.get(key, (None, False))[1], anim=True))
+        btn.bind("<Enter>", lambda e: self.status.config(
+            text=f"{'Abrir' if self._dash_coll.get(key, (None, False))[1] else 'Minimizar'} \"{title}\" no Painel"),
+            add="+")
+        plus.bind("<Button-1>", lambda e: apply(False, anim=True))
+        cap.bind("<Button-1>", lambda e: apply(False, anim=True))
         apply(bool((self.cfg.get("dash_collapsed") or {}).get(key)), save=False)
 
     def dash_collapse_all(self, collapsed):
         for key, (apply, cur) in list(getattr(self, "_dash_coll", {}).items()):
             if cur != collapsed:
-                apply(collapsed)
+                apply(collapsed, anim=True)
         try:
             self.status.config(text="Painel minimizado: clique no + de cada bloco para abrir." if collapsed
                                else "Painel completo de novo.")
