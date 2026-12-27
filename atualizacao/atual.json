@@ -1,12 +1,11 @@
 {
- "versao": "4.10.0",
+ "versao": "4.10.1",
  "arquivo": "lol_pre_partida.py",
- "sha256": "d06fd1b1379a25e885dccd5a31c7dd3d7e25581fcebfb8b0b92f98e731da368b",
- "tamanho": 1271339,
+ "sha256": "b65a77c0b1225c09a7e244b9b9161a3dd8f53499bf07fc961fb2c7f15e7f4740",
+ "tamanho": 1274774,
  "novidades": [
-  "Com o app aberto, ele procura versão nova a cada 30 minutos e avisa com som e uma janelinha no canto da tela.",
-  "Durante a partida o aviso espera: aparece quando a partida acabar.",
-  "Atualização feita por fora do app (arquivo trocado ou na pasta atualizacoes) é percebida sozinha: o app fecha, atualiza e reabre.",
-  "Depois de atualizar, o app volta para a mesma página em que você estava."
+  "Sem a janela preta do Prompt de Comando: o app abre sozinho, sem prender nenhuma janela.",
+  "Fechar o Prompt de Comando não fecha mais o app.",
+  "O \"Abrir Huginn.bat\" e o atalho Huginn da Área de Trabalho são corrigidos sozinhos."
  ]
 }

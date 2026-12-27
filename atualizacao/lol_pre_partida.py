@@ -10946,7 +10946,7 @@ def relaunch_app(extra=()):
             exe, flags = w, 0x00000008                     # DETACHED_PROCESS: sem janela preta
         else:
             flags = 0x00000010                             # CREATE_NEW_CONSOLE
-    keep = [a for a in sys.argv[1:] if a.startswith("--") and a not in ("--inicio", "--atualizado")]
+    keep = [a for a in sys.argv[1:] if a.startswith("--") and a not in ("--inicio", "--atualizado", "--sem-console")]
     args = [exe, SCRIPT_PATH] + keep + list(extra)         # (versões de atualizações antigas não vão junto)
     subprocess.Popen(args, cwd=APP_DIR, creationflags=flags, close_fds=True)
 
@@ -10998,7 +10998,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.10.0"
+APP_VERSION = "4.10.1"
 
 try:
     import pystray
@@ -20866,6 +20866,76 @@ class Splash:
         self.root.after(250, fade)
 
 
+BAT_TEXT = r"""@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+set PY=python
+where python >nul 2>nul || set PY=py
+set PYW=pythonw
+where pythonw >nul 2>nul || set PYW=pyw
+rem So instala as bibliotecas na primeira vez (o proprio app marca quando esta tudo certo)
+if not exist "cache\bibliotecas_ok.txt" (
+  echo Preparando o Huginn - so demora na primeira vez...
+  %PY% -m pip install --quiet --disable-pip-version-check requests psutil
+  %PY% -m pip install --quiet --disable-pip-version-check pillow
+  %PY% -m pip install --quiet --disable-pip-version-check pystray
+  %PY% -m pip install --quiet --disable-pip-version-check edge-tts
+  %PY% -m pip install --quiet --disable-pip-version-check pygame-ce
+  %PY% -m pip install --quiet --disable-pip-version-check pyttsx3
+)
+rem Abre o app SEM prender esta janela (ela fecha sozinha em seguida)
+set ALVO=lol_pre_partida.py
+if exist "iniciar_huginn.py" set ALVO=iniciar_huginn.py
+start "" %PYW% "%ALVO%"
+if errorlevel 1 (
+  echo Nao consegui abrir pelo pythonw. Abrindo do jeito antigo...
+  %PY% "%ALVO%"
+  pause
+)
+exit
+"""
+
+
+def fix_launchers():
+    """Deixa o "Abrir Huginn.bat" no formato novo (abre sem prender a janela do Prompt de Comando).
+    Roda a cada abertura: se o arquivo já estiver certo, não mexe."""
+    if not is_windows():
+        return
+    path = os.path.join(APP_DIR, "Abrir Huginn.bat")
+    want = BAT_TEXT.replace("\r\n", "\n").replace("\n", "\r\n")
+    try:
+        cur = open(path, "rb").read().decode("utf-8", "replace") if os.path.exists(path) else ""
+        if cur != want:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(want)
+            boot_log("Abrir Huginn.bat atualizado (agora abre sem a janela do Prompt de Comando)")
+    except Exception as e:
+        boot_log(f"não consegui atualizar o Abrir Huginn.bat: {e}")
+
+
+def detach_from_console():
+    """Aberto pelo python.exe (janela preta do Prompt de Comando presa ao app)? Reabre pelo pythonw.exe,
+    sem janela, e esta cópia sai na hora: o Prompt de Comando fecha e fechar ele não fecha mais o app.
+    Devolve True quando reabriu (aí esta cópia deve encerrar)."""
+    if not is_windows() or "--console" in sys.argv or "--sem-console" in sys.argv:
+        return False
+    try:
+        import ctypes
+        if not ctypes.windll.kernel32.GetConsoleWindow():
+            return False                                   # já está sem janela (pythonw)
+        w = pythonw_path()
+        if not w or not os.path.exists(w) or os.path.basename(w).lower() != "pythonw.exe":
+            return False
+        target = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0].endswith(".py") else SCRIPT_PATH
+        subprocess.Popen([w, target] + [a for a in sys.argv[1:]] + ["--sem-console"], cwd=APP_DIR,
+                         creationflags=0x00000008, close_fds=True)          # DETACHED_PROCESS
+        boot_log("aberto com a janela do Prompt de Comando: reabrindo sem ela")
+        return True
+    except Exception as e:
+        boot_log(f"não consegui soltar da janela do Prompt de Comando: {e}")
+        return False
+
+
 LAUNCHER_STUB = """# Abre o Huginn. Por este arquivo o Python guarda o app já compilado (pasta __pycache__),
 # então ele abre mais rápido do que rodando o lol_pre_partida.py direto.
 import os
@@ -21107,6 +21177,12 @@ def main():
 def _main():
     demo = "--demo" in sys.argv
     prepare_fast_start()
+    if detach_from_console():
+        return                                     # a cópia nova (sem janela preta) segue daqui
+    # reescreve o .bat só depois que o .bat antigo terminou (o Prompt de Comando lê o arquivo enquanto roda)
+    t_ = threading.Timer(15, fix_launchers)
+    t_.daemon = True
+    t_.start()
     if is_windows():
         try:   # identidade própria na barra de tarefas (senão o Windows mostra o ícone do Python)
             import ctypes
@@ -21160,11 +21236,11 @@ def _main():
     boot_log("interface criada")
     install_window_style(root)
     boot_log("estilo da janela pronto")
-    if is_windows() and not demo and app.cfg.get("shortcut_v") != 2:
+    if is_windows() and not demo and app.cfg.get("shortcut_v") != 3:
         def mk():
             msg = create_shortcuts()
             if msg.startswith("Atalho"):
-                app.ui(lambda: app.cfg.set("shortcut_v", 2))
+                app.ui(lambda: app.cfg.set("shortcut_v", 3))
         threading.Thread(target=mk, daemon=True).start()
     root._instance_lock = lock
     serve_instance_lock(lock, lambda: app.ui(app.show_from_tray))
