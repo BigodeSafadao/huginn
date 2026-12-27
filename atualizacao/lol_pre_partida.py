@@ -7843,7 +7843,8 @@ DEFAULT_CONFIG = {
     "ach_seen": None,                 # conquistas já anunciadas (None = ainda não olhou: não anuncia o passado)
     "pause_said": "",                 # última sequência de derrotas em que o coach sugeriu pausa
     "enabled": True,
-    "voice": "pt-BR-FranciscaNeural",
+    "voice": "pt-BR-ThalitaMultilingualNeural",   # a voz feminina mais natural da Microsoft em pt-BR
+    "voice_v2": False,                # já trocou da Francisca (padrão antigo) para a Thalita uma vez
     "personality": "serio",
     "volume": 80,
     "device": "",
@@ -7898,7 +7899,7 @@ DEFAULT_CONFIG = {
     "system_voices": True,
     "streamer_mode": False,
     "tour_done": False,
-    "voice_rate": "+8%",
+    "voice_rate": "+2%",
     "voice_pitch": 0,
     "persona_voice": False,
     "extra_voices": [],
@@ -8322,8 +8323,20 @@ class Speaker(threading.Thread):
         pitch += int(self.cfg.get("voice_pitch") or 0)
         return voice, rate, f"{pitch:+d}Hz"
 
+    @staticmethod
+    def natural_text(text):
+        """Pontuação que a voz neural usa para respirar e dar entonação: traço vira vírgula, "/min" vira
+        "por minuto" e entra ponto final no fim. Frase sem ponto sai reta, "robótica"."""
+        t = re.sub(r"\s+[–—-]\s+", ", ", str(text or "").strip())
+        t = re.sub(r"\s*·\s*", ", ", t)
+        t = re.sub(r"/min\b", " por minuto", t)
+        if t and t[-1] not in ".!?…":
+            t += "."
+        return t
+
     def synth(self, text):
         import hashlib
+        text = self.natural_text(text)
         voice, rate, pitch = self.voice_params()
         os.makedirs(self.cache_dir, exist_ok=True)
         path = os.path.join(self.cache_dir,
@@ -11134,7 +11147,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.12.1"
+APP_VERSION = "4.12.2"
 
 try:
     import pystray
@@ -11143,10 +11156,10 @@ except Exception:
     HAVE_TRAY = False
 
 BASE_VOICES = [
+    {"id": "pt-BR-ThalitaMultilingualNeural", "name": "Thalita",
+     "desc": "Feminina · a mais natural (recomendada) · Microsoft (online)"},
     {"id": "pt-BR-FranciscaNeural", "name": "Francisca", "desc": "Feminina · Microsoft (online) · Português (Brasil)"},
     {"id": "pt-BR-AntonioNeural", "name": "Antonio", "desc": "Masculina · Microsoft (online) · Português (Brasil)"},
-    {"id": "pt-BR-ThalitaMultilingualNeural", "name": "Thalita",
-     "desc": "Feminina · Microsoft (online) · Português (Brasil)"},
     {"id": "offline", "name": "Voz do Windows", "desc": "Offline · usa as vozes instaladas no seu Windows"},
 ]
 
@@ -13477,6 +13490,13 @@ class App:
         self.notice = (f"Atualizado para a versão {APP_VERSION}. Tudo pronto!" if "--atualizado" in sys.argv
                        else "")
         self.cfg = Config()
+        if not self.cfg.get("voice_v2"):
+            # uma vez só: quem estava no padrão antigo (Francisca, +8%) passa para a Thalita, mais natural e calma
+            if self.cfg.get("voice") in ("pt-BR-FranciscaNeural", "", None):
+                self.cfg.set("voice", "pt-BR-ThalitaMultilingualNeural")
+            if self.cfg.get("voice_rate") in ("+8%", "", None):
+                self.cfg.set("voice_rate", "+2%")
+            self.cfg.set("voice_v2", True)
         set_accent(self.cfg.get("accent"))
         root.title(APP_TITLE + (" — DEMONSTRAÇÃO" if demo else ""))
         root.geometry("1320x840")

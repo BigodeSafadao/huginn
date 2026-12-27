@@ -1,11 +1,11 @@
 {
- "versao": "4.12.1",
+ "versao": "4.12.2",
  "arquivo": "lol_pre_partida.py",
- "sha256": "47d0e2f7b2fdfdb225e5900cf38aeb8d9a82e4ee4727344f06fff63300955b94",
- "tamanho": 1292645,
+ "sha256": "c92a02c1de6c49cd39c0d55743f2f6491a6d1cc25e5a0994033059e4048f1eb5",
+ "tamanho": 1293812,
  "novidades": [
-  "Correção: ao abrir um bloco minimizado, ele volta para o mesmo lugar (o destaque do topo não vai mais para o fim).",
-  "Minimizar e abrir agora é animado: o bloco encolhe e cresce suave.",
-  "Novo botão redondo com seta que gira e acende ao passar o mouse."
+  "Voz mais natural: o coach passa a usar a Thalita, a voz feminina mais natural da Microsoft em português.",
+  "Fala um pouco mais calma (+2% em vez de +8%).",
+  "Frases com pontuação certa antes de falar: pausas e entonação mais humanas."
  ]
 }
