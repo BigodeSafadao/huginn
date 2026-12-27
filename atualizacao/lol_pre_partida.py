@@ -10416,9 +10416,9 @@ class PillButton(tk.Canvas):
         self.font = tkfont.Font(family=FONT_MED, size=size,
                                 weight="bold" if (primary if bold is None else bold) else "normal")
         self.text = text.strip()
-        self.bind("<Enter>", lambda e: self._set_hover(True))
-        self.bind("<Leave>", lambda e: self._set_hover(False))
-        self.bind("<Button-1>", lambda e: self.command())
+        self.bind("<Enter>", lambda e=None: self._set_hover(True))      # e=None: o Tk às vezes chama sem evento
+        self.bind("<Leave>", lambda e=None: self._set_hover(False))
+        self.bind("<Button-1>", lambda e=None: self.command())
         self._draw()
 
     def _set_hover(self, on):
@@ -10695,6 +10695,23 @@ UPDATE_PAGE = f"https://github.com/{UPDATE_REPO}"
 UPDATE_RAW = f"https://raw.githubusercontent.com/{UPDATE_REPO}/main/atualizacao"
 UPDATE_MANIFEST = f"{UPDATE_RAW}/atual.json"
 UPDATE_NOTES = {}                     # versão -> lista de novidades (vinda do GitHub)
+UPDATE_EVERY = 30 * 60                # com o app aberto, procura no GitHub a cada 30 minutos
+
+
+_DISK_VER = [None, None]               # (data de modificação, versão) do arquivo do app
+
+
+def disk_version():
+    """Versão do arquivo do app que está no disco agora (muda se alguém atualizar por fora).
+    Só relê o arquivo quando a data de modificação muda."""
+    try:
+        mt = os.path.getmtime(SCRIPT_PATH)
+        if _DISK_VER[0] != (SCRIPT_PATH, mt):
+            with open(SCRIPT_PATH, encoding="utf-8") as f:
+                _DISK_VER[:] = [(SCRIPT_PATH, mt), read_version(f.read())]
+        return _DISK_VER[1]
+    except Exception:
+        return None
 
 
 def github_update(timeout=10):
@@ -10981,7 +10998,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.9.0"
+APP_VERSION = "4.10.0"
 
 try:
     import pystray
@@ -13441,6 +13458,10 @@ class App:
         IMG_CACHE["on"] = bool(self.cfg.get("image_cache") is not False)
         self.root.after(9000, self.monthly_job)
         root.after(4000, lambda: self.check_update(silent=True))
+        root.after(60000, self.update_watch)            # enquanto o app está aberto: confere a cada minuto
+        if "--atualizado" in sys.argv and self.cfg.get("resume_page"):
+            page = self.cfg.get("resume_page")
+            root.after(1800, lambda: page in getattr(self, "page_ids", {}) and self.show_page(page))
         root.after(3000, self.keep_on_top)
         self.ctrl_drag = False
         root.after(500, self.poll_drag_key)
@@ -18941,8 +18962,11 @@ class App:
         if getattr(self, "_upd_busy", False):
             return
         online = not silent or (self.cfg.get("update_online") is not False and
-                                time.time() - float(self.cfg.get("update_checked") or 0) > 6 * 3600)
+                                time.time() - float(self.cfg.get("update_checked") or 0) > UPDATE_EVERY)
         url = "" if silent else (self.cfg.get("update_url") or "").strip()
+        if silent and not online and getattr(self, "_upd_first_done", False):
+            return                                   # pasta "atualizacoes" já é vigiada a cada minuto
+        self._upd_first_done = True
         self._upd_busy = True
         if hasattr(self, "upd_status") and not silent:
             self.upd_status.config(text="Procurando versão nova no GitHub…", fg=MUTED)
@@ -18958,6 +18982,9 @@ class App:
     def _update_result(self, res, online):
         self._upd_busy = False
         ver, path, how = res
+        prev = getattr(self, "update_found", None)
+        if not ver and not online and prev:
+            return                                   # procura só na pasta: não apaga o aviso do GitHub
         if online and (ver or "não consegui" not in how):
             self.cfg.set("update_checked", time.time())
         self.update_found = (ver, path) if ver else None
@@ -18969,6 +18996,8 @@ class App:
             else:
                 self.upd_status.config(text=f"Versão {APP_VERSION}: {how}.", fg=MUTED)
                 self.upd_btn.config(fg=MUTED, bg=ELEV, cursor="arrow")
+        if ver:
+            self.notify_update(ver)
         if hasattr(self, "upd_badge"):
             if ver and not self.upd_badge.winfo_ismapped():
                 self.upd_badge.config(text=f"⬆  Versão {ver} disponível")
@@ -18976,31 +19005,173 @@ class App:
             elif not ver and self.upd_badge.winfo_ismapped():
                 self.upd_badge.pack_forget()
 
-    def do_update(self):
+    # ---------- aviso de versão nova e reinício automático ----------
+    def playing_now(self):
+        return getattr(self, "phase", None) in ("GameStart", "InProgress")
+
+    def update_watch(self):
+        """A cada minuto, com o app aberto:
+        1) o arquivo do app foi trocado por fora (versão no disco > a que está rodando)? reabre já na nova;
+        2) apareceu arquivo novo na pasta "atualizacoes"? instala e reabre;
+        3) a cada 30 min, procura no GitHub (e avisa com som e janelinha se tiver versão nova).
+        Durante uma partida nada fecha nem aparece: espera a partida acabar."""
+        try:
+            pend = getattr(self, "_restart_pending", None)
+            if pend and not self.playing_now():
+                self._restart_pending = None
+                self.restart_into(*pend)
+                return
+            if not pend:
+                dv = disk_version()
+                if dv and version_tuple(dv) > version_tuple(APP_VERSION):
+                    boot_log(f"o arquivo do app foi atualizado por fora para {dv}: reabrindo")
+                    self.restart_into(dv, None, external=True)
+                    return
+                local = os.path.join(APP_DIR, "atualizacoes", "lol_pre_partida.py")
+                if os.path.exists(local):
+                    try:
+                        lv = read_version(open(local, encoding="utf-8").read())
+                    except Exception:
+                        lv = None
+                    if lv and version_tuple(lv) > version_tuple(APP_VERSION):
+                        boot_log(f"atualização {lv} colocada na pasta atualizacoes: instalando")
+                        self.restart_into(lv, local, external=True)
+                        return
+            snoozed = getattr(self, "_upd_wait", None)
+            if snoozed and not self.playing_now() and time.time() >= snoozed[1]:
+                self._upd_wait = None
+                self.notify_update(snoozed[0], force=True)
+            self.check_update(silent=True)            # online só a cada 30 min (UPDATE_EVERY)
+        except Exception as e:
+            boot_log(f"vigia de atualização: {type(e).__name__}: {e}")
+        finally:
+            try:
+                self.root.after(60000, self.update_watch)
+            except tk.TclError:
+                pass
+
+    def restart_into(self, ver, path=None, external=False):
+        """Fecha, instala (se veio um arquivo) e abre de novo na versão nova, voltando para a mesma página."""
+        if self.playing_now():
+            self._restart_pending = (ver, path, external)
+            try:
+                self.status.config(text=f"Versão {ver} pronta: o app reabre sozinho quando a partida acabar.")
+            except Exception:
+                pass
+            return
+        try:
+            if path:
+                ver = install_update(path)
+        except Exception as e:
+            boot_log(f"não consegui instalar {ver}: {e}")
+            if not external:
+                messagebox.showerror(APP_TITLE, f"Não deu para atualizar: {e}\n\nA versão atual continua instalada.")
+            return
+        try:
+            if self.current_page:
+                self.cfg.set("resume_page", self.current_page)
+        except Exception:
+            pass
+        try:
+            lock = getattr(self.root, "_instance_lock", None)
+            if lock:
+                lock.close()
+            relaunch_app(["--atualizado", ver])
+        except Exception as e:
+            messagebox.showinfo(APP_TITLE, f"Versão {ver} instalada, mas não consegui reabrir sozinho ({e}). "
+                                           "Abra pelo atalho de sempre.")
+        self.quit_app()
+
+    def notify_update(self, ver, force=False):
+        """Som + janelinha no canto da tela + aviso na bandeja. Uma vez por versão (ou de novo após "Depois")."""
+        if not force and ver in getattr(self, "_upd_notified", set()):
+            return
+        if self.playing_now():                            # não atrapalha a partida: avisa quando ela acabar
+            self._upd_wait = (ver, 0)
+            return
+        self._upd_notified = getattr(self, "_upd_notified", set()) | {ver}
+        try:
+            if is_windows():
+                import winsound
+                winsound.MessageBeep(0x40)
+            else:
+                self.root.bell()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "tray", None) is not None:
+                self.tray.notify(f"Versão {ver} disponível. Abra o Huginn e clique em Atualizar agora.",
+                                 "Atualização do Huginn")
+        except Exception:
+            pass
+        self.update_toast(ver)
+
+    def update_toast(self, ver):
+        old = getattr(self, "_upd_toast", None)
+        try:
+            if old is not None and old.winfo_exists():
+                old.destroy()
+        except tk.TclError:
+            pass
+        w = self._upd_toast = tk.Toplevel(self.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        try:
+            w.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        box = tk.Frame(w, bg=SURFACE, highlightthickness=2, highlightbackground=GREEN)
+        box.pack(fill="both", expand=True)
+        tk.Label(box, text="ATUALIZAÇÃO DISPONÍVEL", bg=SURFACE, fg=GREEN, font=(FONT_MED, 8, "bold")
+                 ).pack(anchor="w", padx=14, pady=(12, 0))
+        tk.Label(box, text=f"Huginn {ver}", bg=SURFACE, fg=FG, font=(FONT_HEAD, 14, "bold")
+                 ).pack(anchor="w", padx=14)
+        tk.Label(box, text=f"Você está na {APP_VERSION}. Atualize para continuar com tudo em dia.", bg=SURFACE,
+                 fg=MUTED, font=(FONT, 9), wraplength=330, justify="left").pack(anchor="w", padx=14, pady=(2, 0))
+        for n in (UPDATE_NOTES.get(ver) or [])[:3]:
+            tk.Label(box, text="• " + n, bg=SURFACE, fg=FG, font=(FONT, 9), wraplength=330, justify="left"
+                     ).pack(anchor="w", padx=14, pady=(3, 0))
+        row = tk.Frame(box, bg=SURFACE)
+        row.pack(fill="x", padx=14, pady=12)
+        go = tk.Label(row, text="ATUALIZAR AGORA", bg=GREEN, fg=BG, font=(FONT_HEAD, 10, "bold"), padx=14, pady=6,
+                      cursor="hand2")
+        go.pack(side="left")
+        later = tk.Label(row, text="Depois", bg=ELEV, fg=MUTED, font=(FONT_MED, 9), padx=12, pady=6, cursor="hand2")
+        later.pack(side="left", padx=8)
+
+        def do_go(e=None):
+            w.destroy()
+            self.do_update(confirm=False)
+
+        def do_later(e=None):
+            w.destroy()
+            self._upd_wait = (ver, time.time() + 2 * 3600)      # lembra de novo em 2 horas
+            try:
+                self.status.config(text=f"Ok: lembro da versão {ver} daqui a 2 horas (ou use Ajustes → Atualizar agora).")
+            except Exception:
+                pass
+        go.bind("<Button-1>", do_go)
+        later.bind("<Button-1>", do_later)
+        w.update_idletasks()
+        ww, wh = max(380, w.winfo_reqwidth()), w.winfo_reqheight()
+        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+        w.geometry(f"{ww}x{wh}+{sw - ww - 24}+{sh - wh - 72}")
+        w.deiconify()
+
+    def do_update(self, confirm=True):
         if not getattr(self, "update_found", None):
             self.check_update()                      # o botão acende quando encontrar
             return
         ver, path = self.update_found
         notes = UPDATE_NOTES.get(ver) or []
         news = ("\n\nNovidades:\n" + "\n".join(f"• {n}" for n in notes)) if notes else ""
+        if not confirm:
+            return self.restart_into(ver, path)
         if not messagebox.askyesno(APP_TITLE, f"Atualizar para a versão {ver}?{news}\n\nO app vai fechar, instalar a "
                                               "versão nova e abrir de novo sozinho, com a mesma configuração e a "
                                               "mesma conta. Seu histórico não é apagado."):
             return
-        try:
-            new_ver = install_update(path)
-        except Exception as e:
-            messagebox.showerror(APP_TITLE, f"Não deu para atualizar: {e}\n\nA versão atual continua instalada.")
-            return
-        try:
-            lock = getattr(self.root, "_instance_lock", None)
-            if lock:
-                lock.close()                         # libera para a versão nova abrir
-            relaunch_app(["--atualizado", new_ver])
-        except Exception as e:
-            messagebox.showinfo(APP_TITLE, f"Versão {new_ver} instalada, mas não consegui reabrir sozinho "
-                                           f"({e}). Abra pelo atalho de sempre.")
-        self.quit_app()
+        self.restart_into(ver, path)
 
     def pick_theme(self, name):
         if name == (self.cfg.get("theme") or "Escuro") and name == THEME:

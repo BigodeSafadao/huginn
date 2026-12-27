@@ -1,11 +1,12 @@
 {
- "versao": "4.9.0",
+ "versao": "4.10.0",
  "arquivo": "lol_pre_partida.py",
- "sha256": "2f777faced133fc989fc11f48bf2fda855bf8006c127c72968c5871ce8ec6ff0",
- "tamanho": 1263182,
+ "sha256": "d06fd1b1379a25e885dccd5a31c7dd3d7e25581fcebfb8b0b92f98e731da368b",
+ "tamanho": 1271339,
  "novidades": [
-  "ARAM: Caos: plano de cartinhas para cada partida, pelo seu time e pelo time inimigo.",
-  "Cada cartinha mostra o motivo do ajuste (ex.: \"contra 4 de dano físico\", \"2 inimigos curam\").",
-  "O plano é calculado uma vez, pelos campeões dos dois times, sem ler a tela do jogo."
+  "Com o app aberto, ele procura versão nova a cada 30 minutos e avisa com som e uma janelinha no canto da tela.",
+  "Durante a partida o aviso espera: aparece quando a partida acabar.",
+  "Atualização feita por fora do app (arquivo trocado ou na pasta atualizacoes) é percebida sozinha: o app fecha, atualiza e reabre.",
+  "Depois de atualizar, o app volta para a mesma página em que você estava."
  ]
 }
