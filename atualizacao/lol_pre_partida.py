@@ -534,6 +534,7 @@ class ChampionData:
                 pass
         self.mayhem_meta = load_mayhem_meta()
         self.augments = {}
+        arena_desc = load_arena_descriptions()
         try:
             for a in read_json(path):
                 name = (a.get("nameTRA") or "").strip()
@@ -543,12 +544,21 @@ class ChampionData:
                     continue
                 icon = a.get("augmentLargeIconPath") or a.get("augmentSmallIconPath") or ""
                 desc = clean(re.sub(r"<[^>]+>", " ", str(a.get("descriptionTRA") or a.get("desc")
-                                                            or a.get("tooltip") or ""))).lower()
+                                                            or a.get("summaryDescription") or a.get("tooltip") or ""))).lower()
+                if not desc:          # o arquivo do ARAM: Caos vem sem descrição: usa a da Arena (mesmo nome)
+                    desc = arena_desc.get(aug_norm(name)) or arena_desc.get(
+                        aug_norm(re.sub(r"^(ARAM|Kiwi)_", "", str(a.get("augmentNameId") or ""), flags=re.I))) or ""
                 self.augments[int(a["id"])] = {
                     "id": int(a["id"]), "name": name, "key": a.get("augmentNameId") or "", "rarity": rar,
                     "tags": tags, "icon": icon, "desc": desc,
                     # ARAM: Caos usa os IDs de 1000 para cima (a Arena usa os de baixo)
                     "mayhem": int(a["id"]) >= 1000 or "/Kiwi/" in icon}
+        except Exception:
+            pass
+        try:
+            mh = [v for v in self.augments.values() if v.get("mayhem")]
+            boot_log(f"cartinhas do ARAM: Caos: {len(mh)}; com descrição (para o plano por composição): "
+                     f"{sum(1 for v in mh if v.get('desc'))}")
         except Exception:
             pass
         return self.augments
@@ -5272,6 +5282,44 @@ def augment_stats(db, queue=2400, current_patch=None):
     return rows, note, total
 
 
+def aug_norm(text):
+    """Nome de cartinha comparável (sem acento, caixa, pontuação nem espaços)."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", t)
+
+
+ARENA_DESC_URL = "https://raw.communitydragon.org/latest/cdragon/arena/pt_br.json"
+
+
+def load_arena_descriptions():
+    """Descrições das cartinhas da Arena em pt-BR (CommunityDragon). O ARAM: Caos reaproveita muitas
+    delas com o mesmo nome, e o arquivo dele vem sem descrição. Baixa uma vez por semana.
+    {nome normalizado ou apiName normalizado: descrição em minúsculas}"""
+    path = os.path.join(DATA_DIR, "arena_pt_br.json")
+    try:
+        if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 7 * 86400:
+            download(ARENA_DESC_URL, path, timeout=30)
+    except Exception:
+        pass
+    out = {}
+    try:
+        data = read_json(path)
+        for a in (data.get("augments") if isinstance(data, dict) else data) or []:
+            text = str(a.get("desc") or a.get("tooltip") or "")
+            text = re.sub(r"@[^@]*@", "", re.sub(r"<[^>]+>", " ", text))
+            text = clean(re.sub(r"\{\{[^}]*\}\}", " ", text)).lower()
+            if not text:
+                continue
+            for key in (a.get("name"), a.get("apiName")):
+                k = aug_norm(key)
+                if k and k not in out:
+                    out[k] = text
+    except Exception:
+        pass
+    return out
+
+
 def team_comp(champs, cids):
     """Composição de um time a partir dos campeões (não muda durante a partida)."""
     out = {"n": 0, "ad": 0, "ap": 0, "front": 0, "cc": 0, "heal": 0, "ranged": 0, "carry": 0, "tank": 0}
@@ -5349,6 +5397,38 @@ def aug_comp_fit(info, my_cls, mine, allies, enemies):
     return max(-3.0, min(3.0, pts)), why[:2]
 
 
+# Calibrado em dez/2026 com 2 milhões de partidas de ARAM: Caos (dados da comunidade, 173 campeões):
+# quanto da diferença de vitória é efeito real e quanto é sorte de amostra (método "empirical Bayes").
+AUG_K = {"Prismático": 210, "Ouro": 290, "Prata": 340}     # jogos para confiar metade numa cartinha sozinha
+PAIR_K = 145                                              # idem para a sinergia de um par
+
+
+def aug_effects(m, rarity_of):
+    """Efeito de cada cartinha sozinha para o campeão (pontos de vitória acima/abaixo da média dele),
+    puxado para zero quando há poucos jogos. {id: (efeito, jogos, vitória %)}"""
+    base = float(m.get("b") or 50)
+    out = {}
+    for aid, g, wr10, _ in m.get("a") or []:
+        k = AUG_K.get(rarity_of(aid), 270)
+        out[int(aid)] = ((wr10 / 10 - base) * g / (g + k), g, wr10 / 10)
+    return out
+
+
+def aug_synergy(m, eff):
+    """Sinergia REAL de cada par: o quanto as duas juntas vencem ALÉM da soma das duas sozinhas.
+    Os dados da comunidade inflam todos os pares de um campeão (em média +3 pts), então esse viés
+    é descontado (média do campeão) antes de puxar o resultado para zero.
+    {(a, b) ordenado: (sinergia em pts, jogos, vitória do par %)}"""
+    base = float(m.get("b") or 50)
+    raw = []
+    for (a, b), (wr, n) in aug_pairs(m).items():
+        add = base + eff.get(a, (0,))[0] + eff.get(b, (0,))[0]
+        raw.append(((a, b), wr - add, n, wr))
+    w = sum(n for _, _, n, _ in raw if n >= 30)
+    off = (sum(s * n for _, s, n, _ in raw if n >= 30) / w) if w else 0.0
+    return {k: ((s - off) * n / (n + PAIR_K), n, wr) for k, s, n, wr in raw}
+
+
 def aug_pairs(m):
     """Pares de cartinhas do campeão nos dados da comunidade: {(a, b) ordenado: (vitória %, partidas)}."""
     out = {}
@@ -5370,22 +5450,22 @@ def aug_summary(champs, cid):
     if not m or len(m.get("a") or []) < 15:
         return None
     base = float(m.get("b") or 50)
+    eff = aug_effects(m, lambda a: (augs.get(a) or {}).get("rarity"))
     best = None
     for aid, g, wr10, pr10 in m["a"]:
         info = augs.get(aid)
         if not info or info.get("rarity") != "Prismático" or g < 60:
             continue
-        est = base + (wr10 / 10 - base) * g / (g + 300)
+        est = base + eff[int(aid)][0]
         if best is None or est > best[0]:
             best = (est, aid, info["name"], g)
     strong = 0
     top_combo = 0.0
-    for (a, b), (wr, g) in aug_pairs(m).items():
+    for (a, b), (syn, g, wr) in aug_synergy(m, eff).items():
         if g < 40 or (a not in augs and b not in augs):
             continue
-        d = (wr - base) * g / (g + 150)
-        top_combo = max(top_combo, d)
-        if d >= 3:
+        top_combo = max(top_combo, syn)
+        if syn >= 3:
             strong += 1
     return {"id": best[1] if best else None, "name": best[2] if best else "",
             "delta": round(best[0] - base, 1) if best else 0.0, "games": best[3] if best else 0,
@@ -5455,43 +5535,41 @@ def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=(), ene
             return None
         base = float(m.get("b") or 50)
         name = champs.name(c)
+        all_augs = getattr(champs, "augments", {}) or {}
+        eff = aug_effects(m, lambda a: (augs.get(a) or all_augs.get(a) or {}).get("rarity"))
+        syn_t = aug_synergy(m, eff)
         rows_ = []
         for aid, g, wr10, pr10 in m["a"]:
             info = augs.get(aid) or (getattr(champs, "augments", {}) or {}).get(aid)
             if not info:
                 continue
             wr = wr10 / 10
-            est = base + (wr - base) * g / (g + 300)        # amostra pequena puxa para a média do campeão
+            est = base + eff[int(aid)][0]                   # amostra pequena puxa para a média do campeão
             conf = "alta" if g >= 500 else "média" if g >= 150 else "baixa"
             rows_.append({"id": aid, "name": info["name"], "rarity": info["rarity"], "tags": info["tags"],
                           "est": round(est, 1), "wr": wr, "games": g, "pick": pr10 / 10, "conf": conf,
                           "delta": round(est - base, 1),
                           "why": (f"{wr:.1f}% de vitória em {g} jogos ({abs(wr - base):.1f} pts "
                                   f"{'acima' if wr >= base else 'abaixo'} da média de {name})").replace(".", ",")})
-        pairs = aug_pairs(m)
         if picked and c == int(cid or 0):
             pk = set(picked)
             rows_ = [x for x in rows_ if x["id"] not in pk]
             for x in rows_:
-                syn = []
-                for p in picked:
-                    hit = pairs.get((min(p, x["id"]), max(p, x["id"])))
-                    if hit:
-                        syn.append((p, hit[0], hit[1]))
+                syn = [(p, *syn_t[(min(p, x["id"]), max(p, x["id"]))]) for p in picked
+                       if (min(p, x["id"]), max(p, x["id"])) in syn_t]
                 if not syn:
                     continue
-                g_sum = sum(g for _, _, g in syn)
-                single = x["est"]
-                # vitória quando as duas estão juntas, puxada para o valor da cartinha sozinha se há poucos jogos
-                est2 = (single * 150 + sum(wr * g for _, wr, g in syn)) / (150 + g_sum)
-                p0, wr0, g0 = max(syn, key=lambda t: t[2])
+                total = sum(sv for _, sv, _, _ in syn)       # sinergia real com o que você já pegou
+                p0, s0, g0, _ = max(syn, key=lambda t: abs(t[1]))
+                if abs(total) < 0.3:
+                    continue
                 pname = (augs.get(p0) or (getattr(champs, "augments", {}) or {}).get(p0) or {}).get("name", "?")
-                x["syn"] = round(est2 - single, 1)
-                x["est"] = round(est2, 1)
-                x["delta"] = round(est2 - base, 1)
+                x["syn"] = round(total, 1)
+                x["est"] = round(x["est"] + total, 1)
+                x["delta"] = round(x["est"] - base, 1)
                 x["with"] = pname
-                x["why"] = (f"com {pname} já pega, esta vence {wr0:.0f}% em {g0} jogos "
-                            f"({'+' if est2 >= base else ''}{est2 - base:.1f})").replace(".", ",")
+                x["why"] = ((f"combina com {pname} (já pega): {s0:+.1f} de sinergia em {g0} jogos" if total > 0 else
+                             f"não combina com {pname} (já pega): {s0:+.1f} juntas em {g0} jogos")).replace(".", ",")
         if c == int(cid or 0):
             apply_comp(rows_)
         out = {}
@@ -5499,16 +5577,17 @@ def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=(), ene
             lst = sorted((x for x in rows_ if x["rarity"] == rar), key=lambda x: (-x["est"], -x["games"]))
             out[rar] = lst[:n]
         avoid = sorted((x for x in rows_ if x["games"] >= 150 and x["delta"] <= -1.5), key=lambda x: x["est"])[:4]
-        combos = []
-        for a1, a2, pr100, wr10 in m.get("c") or []:
-            g = int((m.get("g") or 0) * pr100 / 10000)
-            if g < 40 or a1 not in augs and a2 not in augs:
+        combos, anti = [], []
+        for (a1, a2), (sv, g, wr) in syn_t.items():
+            if g < 40 or a1 not in augs or a2 not in augs:
                 continue
-            wr = wr10 / 10
-            est = base + (wr - base) * g / (g + 150)
-            if est - base >= 2:
-                combos.append({"a": a1, "b": a2, "wr": wr, "games": g, "delta": round(est - base, 1),
-                               "names": [(augs.get(a1) or {}).get("name", str(a1)), (augs.get(a2) or {}).get("name", str(a2))]})
+            item = {"a": a1, "b": a2, "wr": wr, "games": int(g), "delta": round(sv, 1), "syn": round(sv, 1),
+                    "names": [augs[a1]["name"], augs[a2]["name"]]}
+            if sv >= 1.5:
+                combos.append(item)
+            elif sv <= -2 and g >= 60:
+                anti.append(item)
+        anti.sort(key=lambda x: x["syn"])
         seen, uniq = set(), []
         for cb in sorted(combos, key=lambda x: -x["delta"]):
             key = tuple(sorted((cb["a"], cb["b"])))
@@ -5519,20 +5598,22 @@ def augment_advice(db, champs, cid, allies=(), queue=2400, top=3, picked=(), ene
         if picked and c == int(cid or 0):
             # o que COMPLETA o que você já tem: pares com uma cartinha sua e a outra ainda não pega
             pk = set(picked)
-            for (a, b), (wr, g) in pairs.items():
+            for (a, b), (sv, g, wr) in syn_t.items():
                 have = a if a in pk else b if b in pk else None
                 need = b if have == a else a
                 if have is None or need in pk or g < 40 or need not in augs:
                     continue
-                est = base + (wr - base) * g / (g + 150)
-                if est - base >= 1.5:
-                    complete.append({"a": have, "b": need, "wr": wr, "games": g, "delta": round(est - base, 1),
+                if sv >= 1.5:
+                    complete.append({"a": have, "b": need, "wr": wr, "games": int(g), "delta": round(sv, 1),
+                                     "syn": round(sv, 1),
                                      "have": have, "need": need,
                                      "names": [(augs.get(have) or {}).get("name", str(have)),
                                                (augs.get(need) or {}).get("name", str(need))]})
             complete.sort(key=lambda x: -x["delta"])
             uniq = [cb for cb in uniq if not ({cb["a"], cb["b"]} <= pk)]
+            anti = [x for x in anti if x["a"] in pk or x["b"] in pk] or anti
         return {"tiers": out, "avoid": avoid, "combos": complete[:4] or uniq[:4], "complete": bool(complete),
+                "anti": anti[:3],
                 "games": int(m.get("g") or 0), "base": base}
 
     def best_for(c, n):
@@ -10998,7 +11079,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.10.1"
+APP_VERSION = "4.11.0"
 
 try:
     import pystray
@@ -14341,8 +14422,15 @@ class App:
                     tk.Label(r, text=cb["names"][k], bg=cf, fg=FG, font=(FONT_MED, 9), wraplength=130,
                              justify="left").pack(side="left", padx=(6, 0))
                     ids.append(aid)
-                tk.Label(r, text=f"{cb['wr']:.0f}%\n{cb['games']} jogos", bg=cf, fg=GREEN, font=(FONT_MED, 9, "bold"),
-                         justify="right").pack(side="right")
+                tk.Label(r, text=f"+{cb.get('syn', cb.get('delta', 0)):.1f} sinergia\n{cb['games']} jogos".replace(".", ","),
+                         bg=cf, fg=GREEN, font=(FONT_MED, 9, "bold"), justify="right").pack(side="right")
+        if plan.get("anti") and not compact:
+            r = tk.Frame(box, bg=bg)
+            r.pack(fill="x", pady=(6, 0))
+            tk.Label(r, text="NÃO COMBINAM", bg=bg, fg=ORANGE, font=(FONT_MED, 8, "bold")).pack(side="left", padx=(0, 8))
+            for cb in plan["anti"][:3]:
+                tk.Label(r, text=f"{cb['names'][0]} + {cb['names'][1]}  {cb['syn']:+.1f}".replace(".", ","),
+                         bg=mix(bg, ORANGE, 0.12), fg=ORANGE, font=(FONT_MED, 8), padx=8, pady=2).pack(side="left", padx=(0, 6))
         if plan.get("avoid") and not compact:
             r = tk.Frame(box, bg=bg)
             r.pack(fill="x", pady=(6, 0))
@@ -15495,7 +15583,8 @@ class App:
             tk.Label(line, text=f"{x.get('games', 0)} jogos", bg=rbg, fg=SUBTLE, font=(FONT, 7)
                      ).pack(side="left", padx=(6, 0))
         if x.get("with"):
-            tk.Label(txt, text=f"combina com {x['with']} (já pega)", bg=rbg, fg=GREEN if x.get("syn", 0) >= 0 else RED,
+            tk.Label(txt, text=(f"combina com {x['with']} (já pega)" if x.get("syn", 0) >= 0 else
+                                f"não combina com {x['with']}"), bg=rbg, fg=GREEN if x.get("syn", 0) >= 0 else RED,
                      font=(FONT_MED, 7, "bold"), anchor="w", justify="left", wraplength=max(80, width - 72)
                      ).pack(fill="x", pady=(2, 0))
         if x.get("comp_why"):
@@ -15558,7 +15647,7 @@ class App:
     def combos_block(self, parent, adv, width):
         """Combos de cartinhas e as que evitar (fica na coluna da direita, para caber tudo sem rolar)."""
         plan = adv.get("plan") or {}
-        if not plan.get("combos") and not plan.get("avoid"):
+        if not plan.get("combos") and not plan.get("avoid") and not plan.get("anti"):
             return None
         box = RoundFrame(parent, fill=SURFACE)
         inner = tk.Frame(box, bg=SURFACE)
@@ -15585,9 +15674,17 @@ class App:
                     tk.Label(r, text=cb["names"][k], bg=cf, fg=FG, font=(FONT_MED, 8), wraplength=(width - 150) // 2,
                              justify="left").pack(side="left", padx=(5, 0))
                     ids.append(aid)
-                tk.Label(r, text=f"{cb['wr']:.0f}%", bg=cf, fg=GREEN, font=(FONT_MED, 10, "bold")).pack(side="right")
+                tk.Label(r, text=f"+{cb.get('syn', cb.get('delta', 0)):.1f}".replace(".", ","), bg=cf, fg=GREEN,
+                         font=(FONT_MED, 10, "bold")).pack(side="right")
                 if cb.get("need"):
                     self.bind_pick(card, cb["need"], (getattr(self, "_last_build_snap", None) or {}).get("cid"))
+        if plan.get("anti"):
+            tk.Label(inner, text="NÃO COMBINAM  ·  juntas rendem menos que separadas", bg=SURFACE, fg=ORANGE,
+                     font=(FONT_MED, 8, "bold"), anchor="w").pack(fill="x", pady=(6, 3))
+            for cb in plan["anti"][:2]:
+                tk.Label(inner, text=f"{cb['names'][0]} + {cb['names'][1]}  ({cb['syn']:+.1f})".replace(".", ","),
+                         bg=SURFACE, fg=MUTED, font=(FONT, 8), anchor="w", justify="left",
+                         wraplength=width - 40).pack(fill="x")
         if plan.get("avoid"):
             tk.Label(inner, text="EVITE", bg=SURFACE, fg=RED, font=(FONT_MED, 8, "bold"), anchor="w"
                      ).pack(fill="x", pady=(6, 4))
