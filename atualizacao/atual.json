@@ -1,0 +1,11 @@
+{
+ "versao": "4.7.0",
+ "arquivo": "lol_pre_partida.py",
+ "sha256": "d95afb13ebe360e0ae944ddfeb5cbb1a85ba3181764af4e8a6e34f18704211bf",
+ "tamanho": 1242289,
+ "novidades": [
+  "Atualização direto pela internet (GitHub): o app avisa e se atualiza sozinho.",
+  "Seleção de campeões muito mais rápida (a tela aparece em cerca de 1 s).",
+  "ARAM: Caos: cartinhas que se adaptam ao que você já pegou e banco com a melhor cartinha de cada campeão."
+ ]
+}

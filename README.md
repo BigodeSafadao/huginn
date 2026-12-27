@@ -6,7 +6,7 @@ Esta página guarda as atualizações do app. O Huginn confere aqui sozinho, ao 
 
 ## Como funciona
 
-Cada versão é publicada em **Releases** com dois arquivos:
+A versão mais recente fica na pasta [`atualizacao`](atualizacao) com dois arquivos:
 
 - `lol_pre_partida.py` — o app;
 - `atual.json` — versão, tamanho, código de conferência (SHA-256) e novidades.
@@ -15,6 +15,6 @@ O app só instala o arquivo se ele vier inteiro e o código de conferência bate
 
 ## Primeira instalação
 
-Baixe o pacote completo (`Huginn_X.Y.Z.zip`, quando estiver nas Releases), extraia a pasta **Huginn** e abra **Abrir Huginn.bat**.
+Baixe o pacote completo na pasta [`instalar`](instalar) (`Huginn_X.Y.Z.zip`), extraia a pasta **Huginn** e abra **Abrir Huginn.bat**.
 
 O Huginn não é afiliado à Riot Games. Ele só lê dados oficiais do cliente do LoL e não altera o jogo.
