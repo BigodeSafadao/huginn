@@ -7833,6 +7833,8 @@ DEFAULT_CONFIG = {
     "global_hotkey": True,            # Ctrl+Shift+H mostra/esconde o app (Windows)
     "coach_ranked_only": False,       # coach de voz só em ranqueadas (Solo/Duo e Flex)
     "auto_page": True,
+    "dash_collapsed": {},             # blocos do Painel minimizados (bloco -> True)
+    "resume_page": "",                # página para voltar depois de uma atualização
     "update_online": True,            # procura versão nova no GitHub ao abrir o app
     "update_checked": 0,                # abre a tela certa sozinho (seleção, build, painel)
     "patch_seen": "",                 # aviso de mudanças do patch já visto
@@ -11079,7 +11081,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.11.0"
+APP_VERSION = "4.12.0"
 
 try:
     import pystray
@@ -17207,9 +17209,119 @@ class App:
         c6, self.dash_patch = make_card(grid, "Patch do LoL · calendário oficial da Riot", "calendar")
         self.dash_cards, self.dash_grid, self.dash_compact = (c1, c2, c3, c4, c5, c6), grid, None
         self.layout_dashboard(False)
+        # ---- minimizar blocos do Painel (cada um tem "–"; fica guardado) ----
+        allb = tk.Frame(seg, bg=BG)
+        allb.pack(side="right")
+        for txt, val in (("Expandir tudo", False), ("Minimizar tudo", True)):
+            lb = tk.Label(allb, text=txt, bg=BG, fg=ACCENT, font=(FONT_MED, 9), cursor="hand2", padx=6)
+            lb.pack(side="right")
+            lb.bind("<Button-1>", lambda e, v=val: self.dash_collapse_all(v))
+        self._dash_coll = {}
+        sbody = self.session_msg.master
+        self.dash_collapsible("sessao", "Sessão de hoje", self.session_card,
+                              [w for w in sbody.winfo_children()[1:]], place_on=self.session_card, has_head=True)
+        self.dash_collapsible("progresso", "Nível e conquistas", self.progress_card,
+                              list(self.progress_card.winfo_children()), place_on=self.progress_card,
+                              caption_in=self.progress_card, btn_bottom=True)
+        self.dash_collapsible("destaque", "Destaque do topo (elo e campeão)", None, [self.hero], place_on=self.hero,
+                              caption_in=page, caption_before=self.session_card)
+        for key, title, card in (("pdl", "Evolução de PdL", c1), ("desempenho", "Farm e desempenho", c2),
+                                 ("calendario", "Calendário", c3), ("fase", "Fase atual", c4),
+                                 ("duos", "Melhores duos", c5), ("patch", "Patch do LoL", c6)):
+            body = [w for w in card.winfo_children() if w is not getattr(card, "head", None)]
+            self.dash_collapsible(key, title, card, body, place_on=card, has_head=True)
         page.bind("<Configure>", lambda e: self.dash_resized(e.width), add="+")
         self.dash = {"rows": [], "cal": [], "lp": []}
         self.tabs.insert(0, outer)
+
+    def dash_collapsible(self, key, title, card, content, place_on, caption_in=None, caption_before=None,
+                         has_head=False, btn_bottom=False):
+        """Botão "–" no canto do bloco: esconde o conteúdo e deixa uma faixa fina com "+" para voltar.
+        O estado fica guardado (dash_collapsed) e volta igual na próxima vez que o app abrir."""
+        infos = []
+        for w in content:
+            mgr = w.winfo_manager()
+            if mgr == "pack":
+                info = {k: v for k, v in w.pack_info().items() if k != "in"}
+            elif mgr == "grid":
+                info = {k: v for k, v in w.grid_info().items() if k != "in"}
+            else:
+                continue
+            infos.append((w, mgr, info))
+        cap_parent = caption_in or card
+        cap = tk.Frame(cap_parent, bg=SURFACE)
+        tk.Label(cap, text=title.upper(), bg=cap["bg"], fg=MUTED, font=(FONT_MED, 9)).pack(side="left", padx=(16, 8),
+                                                                                          pady=8)
+        tk.Label(cap, text="minimizado", bg=cap["bg"], fg=SUBTLE, font=(FONT, 8)).pack(side="left")
+        plus = tk.Label(cap, text="+", bg=cap["bg"], fg=ACCENT, font=(FONT_HEAD, 13, "bold"), cursor="hand2", padx=10)
+        plus.pack(side="right", padx=(0, 6))
+        btn = tk.Label(place_on, text="–", bg=SURFACE if place_on is not self.hero else BG, fg=ACCENT,
+                       font=(FONT_HEAD, 16, "bold"), cursor="hand2", padx=8)
+        def place_btn():
+            if btn_bottom:                   # canto de baixo (o de cima já tem a legenda das medalhas)
+                btn.place(relx=1.0, rely=1.0, x=-22, y=-8, anchor="se")
+            else:
+                btn.place(relx=1.0, x=-22, y=10, anchor="ne")
+            btn.lift()
+        place_btn()
+
+        def apply(collapsed, save=True):
+            for w, mgr, info in infos:
+                try:
+                    if collapsed:
+                        (w.pack_forget if mgr == "pack" else w.grid_remove)()
+                    elif mgr == "pack":
+                        w.pack(**info)
+                    else:
+                        w.grid(**info)
+                except tk.TclError:
+                    pass
+            if card is not None and card.winfo_manager() == "grid":     # bloco da grade: encolhe de verdade
+                try:
+                    card.grid_configure(sticky="new" if collapsed else "nsew")
+                except tk.TclError:
+                    pass
+            if has_head:                     # o bloco já tem título: só troca "–" por "+" no mesmo canto
+                btn.config(text="+" if collapsed else "–")
+                place_btn()
+                hd = getattr(card, "head", None)
+                if hd is not None:           # espaço embaixo do título para a borda não colar nele
+                    try:
+                        hd.pack_configure(pady=(12, 12 if collapsed else 0))
+                    except tk.TclError:
+                        pass
+            elif collapsed:
+                kw = {"fill": "x"}
+                if caption_before is not None:              # faixa solta na página (destaque do topo)
+                    kw.update(before=caption_before, pady=(0, 0))
+                else:
+                    kw.update(padx=10, pady=4)                  # dentro do cartão, longe dos cantos redondos
+                cap.pack(**kw)
+                btn.place_forget()
+            else:
+                cap.pack_forget()
+                place_btn()
+            self._dash_coll[key] = (apply, collapsed)
+            if save:
+                st = dict(self.cfg.get("dash_collapsed") or {})
+                if st.get(key) != collapsed:
+                    st[key] = collapsed
+                    self.cfg.set("dash_collapsed", st)
+        btn.bind("<Button-1>", lambda e: apply(not self._dash_coll.get(key, (None, False))[1]))
+        btn.bind("<Enter>", lambda e: self.status.config(text=f"Minimizar \"{title}\" no Painel"))
+        plus.bind("<Button-1>", lambda e: apply(False))
+        cap.bind("<Button-1>", lambda e: apply(False))
+        apply(bool((self.cfg.get("dash_collapsed") or {}).get(key)), save=False)
+
+    def dash_collapse_all(self, collapsed):
+        for key, (apply, cur) in list(getattr(self, "_dash_coll", {}).items()):
+            if cur != collapsed:
+                apply(collapsed)
+        try:
+            self.status.config(text="Painel minimizado: clique no + de cada bloco para abrir." if collapsed
+                               else "Painel completo de novo.")
+        except Exception:
+            pass
 
     def dash_resized(self, width):
         # janela estreita: cartões um embaixo do outro e letras menores. Margem de 40 px para cada lado:
@@ -17244,6 +17356,9 @@ class App:
             c4.grid(row=1, column=2, sticky="nsew", pady=(12, 0))
             c5.grid(row=2, column=2, sticky="nsew", pady=(12, 0))       # pódio logo abaixo da fase atual
             c6.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(12, 0))
+        for k, (apply, collapsed) in list(getattr(self, "_dash_coll", {}).items()):
+            if collapsed:
+                apply(True, save=False)          # depois de rearrumar a grade, o bloco minimizado continua baixo
 
     def schedule_hero(self):
         if getattr(self, "_hero_job", None):
@@ -17293,7 +17408,8 @@ class App:
     # --- vida no Painel: entrada animada, gráfico que se desenha com sombreamento, pulsos ---
     def dash_visible(self):
         try:
-            return self.current_page == "painel" and self.root.state() == "normal" and self.hero.winfo_viewable()
+            return self.current_page == "painel" and self.root.state() == "normal" and \
+                self.dash_scroll.winfo_viewable()
         except tk.TclError:
             return False
 

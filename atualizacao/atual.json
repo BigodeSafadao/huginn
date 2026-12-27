@@ -1,12 +1,11 @@
 {
- "versao": "4.11.0",
+ "versao": "4.12.0",
  "arquivo": "lol_pre_partida.py",
- "sha256": "e5fcd0489f66e54706d576ecd6fa1a47e630bfa8ff3e45e02bc70a959d458737",
- "tamanho": 1280051,
+ "sha256": "b3b3cfbbe69fee2567b556e0b5d7091bc4315d343110b59967e4d424cf3c3e8d",
+ "tamanho": 1286761,
  "novidades": [
-  "Combos de cartinhas recalibrados com 2 milhões de partidas: agora mostram a sinergia real (além da soma das duas).",
-  "Novo: \"Não combinam\" — pares que rendem menos juntos; a lista se ajusta ao que você já pegou.",
-  "Confiança das cartinhas ajustada por raridade.",
-  "Descrições das cartinhas completadas pela Arena (melhora o plano por composição)."
+  "Painel: cada bloco tem um botão – para minimizar (e + para abrir de novo).",
+  "\"Minimizar tudo\" e \"Expandir tudo\" ao lado dos modos; o app lembra o que você deixou minimizado.",
+  "Correção: depois de atualizar, o app volta mesmo para a página em que você estava."
  ]
 }
