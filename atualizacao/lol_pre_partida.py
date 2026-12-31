@@ -10003,11 +10003,40 @@ except Exception:
     HAVE_PIL = False
 
 
+def _rebind_defaults(mp):
+    """Os valores padrão das funções (ex.: bg=SURFACE) são guardados quando o arquivo carrega, ainda com as cores
+    do tema Escuro. Ao trocar de tema, troca também essas cores guardadas, para tudo sair no tema certo."""
+    if not mp:
+        return
+
+    def fix(f):
+        try:
+            if f.__defaults__:
+                f.__defaults__ = tuple(mp.get(d, d) if isinstance(d, str) else d for d in f.__defaults__)
+            if f.__kwdefaults__:
+                f.__kwdefaults__ = {k: (mp.get(v, v) if isinstance(v, str) else v) for k, v in f.__kwdefaults__.items()}
+        except Exception:
+            pass
+    mod = globals().get("__name__")
+    for obj in list(globals().values()):
+        if isinstance(obj, types.FunctionType):
+            fix(obj)
+        elif isinstance(obj, type) and getattr(obj, "__module__", None) == mod:
+            for a in vars(obj).values():
+                if isinstance(a, (staticmethod, classmethod)):
+                    a = a.__func__
+                if isinstance(a, types.FunctionType):
+                    fix(a)
+
+
 def set_accent(name):
     global ACCENT, GOLD
+    old = ACCENT
     ACCENT = GOLD = ACCENTS.get(name, ACCENTS["Dourado Huginn"])
     if THEME == "Claro":                  # no fundo claro, a cor de destaque fica mais escura para dar contraste
         ACCENT = GOLD = mix(ACCENT, "#000000", 0.28)
+    if old != ACCENT:
+        _rebind_defaults({old: ACCENT})
 
 
 def set_theme(name):
@@ -10015,9 +10044,17 @@ def set_theme(name):
     global THEME, PANEL
     THEME = name if name in THEMES else "Escuro"
     g = globals()
+    old = {k: g.get(k) for k in THEMES[THEME]}
     for k, v in THEMES[THEME].items():
         g[k] = v
     PANEL = g["SURFACE"]
+    mp = {}
+    for k in ("SURFACE", "BG", "ELEV", "BORDER", "SIDEBAR", "FG", "MUTED", "SUBTLE", "GREEN", "RED", "ORANGE",
+              "BLUE", "SELECT_BG", "ICON_BG", "TIE", "CARD_HEAD", "VIBRANT_GOLD", "VIBRANT_RED"):
+        o, n = old.get(k), g.get(k)
+        if isinstance(o, str) and o != n and o not in mp:
+            mp[o] = n
+    _rebind_defaults(mp)
 
 
 def register_fonts():
@@ -11874,7 +11911,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.14.0"
+APP_VERSION = "4.15.0"
 
 try:
     import pystray
@@ -14345,7 +14382,8 @@ class Toast:
         if body:
             tk.Label(tx, text=body, bg=SURFACE, fg=MUTED, font=(FONT, 9), anchor="w", justify="left",
                      wraplength=self.W - 90).pack(anchor="w", fill="x", pady=(2, 0))
-        x = tk.Label(top, text="✕", bg=SURFACE, fg=SUBTLE, font=(FONT, 9), cursor="hand2")
+        xi = glyph("x", 12, SUBTLE)
+        x = tk.Label(top, text="" if xi else "x", image=xi or "", bg=SURFACE, fg=SUBTLE, font=(FONT, 9), cursor="hand2")
         x.pack(side="right", anchor="n")
         x.bind("<Button-1>", lambda e: self.close())
         if actions:
@@ -14474,6 +14512,253 @@ class Toast:
             gone()
         else:
             run_anim(self.win, 200, frame, gone)
+
+
+# ----------------------------------------------------------------------------
+# 4.15 — ACABAMENTO: ícones desenhados, temas, telas vazias, abertura animada
+# ----------------------------------------------------------------------------
+def glyph_pil(name, size, color):
+    """Ícones do próprio app, desenhados em traço (mesmo estilo da seta do minimizar), sem depender de fonte."""
+    S = 4
+    W = size * S
+    im = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    col = hex_rgb(color) + (255,)
+    lw = max(2, int(W * 0.095))
+    c = W / 2
+
+    def line(pts):
+        d.line(pts, fill=col, width=lw, joint="curve")
+        r = lw / 2
+        for x, y in (pts[0], pts[-1]):
+            d.ellipse((x - r, y - r, x + r, y + r), fill=col)
+
+    def P(x, y):
+        return (W * x, W * y)
+    if name == "check":
+        line([P(.2, .52), P(.42, .72), P(.8, .3)])
+    elif name == "x":
+        line([P(.27, .27), P(.73, .73)])
+        line([P(.73, .27), P(.27, .73)])
+    elif name in ("chev_right", "chev_left", "chev_down", "chev_up"):
+        pts = {"chev_right": [P(.38, .22), P(.64, .5), P(.38, .78)], "chev_left": [P(.62, .22), P(.36, .5), P(.62, .78)],
+               "chev_down": [P(.22, .38), P(.5, .64), P(.78, .38)], "chev_up": [P(.22, .62), P(.5, .36), P(.78, .62)]}[name]
+        line(pts)
+    elif name in ("dchev_left", "dchev_right"):
+        s = 1 if name == "dchev_right" else -1
+        for off in (-.13, .13):
+            x0 = .5 + off - .1 * s
+            line([P(x0, .26), P(x0 + .2 * s, .5), P(x0, .74)])
+    elif name == "arrow_up":
+        line([P(.5, .8), P(.5, .22)])
+        line([P(.26, .44), P(.5, .2), P(.74, .44)])
+    elif name == "star":
+        pts = []
+        for i in range(10):
+            a = -math.pi / 2 + i * math.pi / 5
+            r = .42 if i % 2 == 0 else .18
+            pts.append(P(.5 + r * math.cos(a), .53 + r * math.sin(a)))
+        d.polygon(pts, fill=col)
+    elif name == "dot":
+        d.ellipse((W * .3, W * .3, W * .7, W * .7), fill=col)
+    elif name == "ring":
+        d.ellipse((W * .3, W * .3, W * .7, W * .7), outline=col, width=lw)
+    elif name == "scale":                          # balança (empate)
+        line([P(.5, .16), P(.5, .8)])
+        line([P(.3, .8), P(.7, .8)])
+        line([P(.16, .3), P(.84, .3)])
+        d.arc((W * .06, W * .3, W * .38, W * .62), 0, 180, fill=col, width=lw)
+        d.arc((W * .62, W * .3, W * .94, W * .62), 0, 180, fill=col, width=lw)
+    elif name == "dice":
+        d.rounded_rectangle((W * .16, W * .16, W * .84, W * .84), W * .14, outline=col, width=lw)
+        for x, y in ((.36, .36), (.64, .64), (.5, .5)):
+            d.ellipse((W * (x - .07), W * (y - .07), W * (x + .07), W * (y + .07)), fill=col)
+    elif name == "bulb":
+        d.ellipse((W * .24, W * .1, W * .76, W * .62), outline=col, width=lw)
+        line([P(.38, .74), P(.62, .74)])
+        line([P(.42, .88), P(.58, .88)])
+    elif name == "wrench":
+        line([P(.24, .78), P(.58, .44)])
+        d.arc((W * .48, W * .12, W * .9, W * .54), 110, 380, fill=col, width=lw)
+    elif name == "sparkle":
+        for cx, cy, r in ((.42, .52, .32), (.76, .24, .14)):
+            pts = [P(cx, cy - r), P(cx + r * .28, cy - r * .28), P(cx + r, cy), P(cx + r * .28, cy + r * .28),
+                   P(cx, cy + r), P(cx - r * .28, cy + r * .28), P(cx - r, cy), P(cx - r * .28, cy - r * .28)]
+            d.polygon(pts, fill=col)
+    elif name == "cards":
+        d.rounded_rectangle((W * .3, W * .14, W * .82, W * .78), W * .08, outline=col, width=lw)
+        d.rounded_rectangle((W * .14, W * .26, W * .62, W * .88), W * .08, fill=(0, 0, 0, 0), outline=col, width=lw)
+    elif name == "arena":
+        d.arc((W * .1, W * .3, W * .9, W * .9), 180, 360, fill=col, width=lw)
+        line([P(.1, .6), P(.1, .8), P(.9, .8), P(.9, .6)])
+        line([P(.5, .14), P(.5, .42)])
+        d.polygon([P(.5, .14), P(.72, .21), P(.5, .28)], fill=col)
+    elif name == "warn":
+        d.polygon([P(.5, .12), P(.9, .84), P(.1, .84)], outline=col, width=lw)
+        line([P(.5, .38), P(.5, .58)])
+        d.ellipse((W * .46, W * .67, W * .54, W * .75), fill=col)
+    else:
+        d.ellipse((W * .3, W * .3, W * .7, W * .7), fill=col)
+    return im.resize((size, size), Image.LANCZOS)
+
+
+_GLYPHS = {}
+
+
+def glyph(name, size=14, color=None):
+    color = color or FG
+    key = (name, size, color)
+    if key not in _GLYPHS:
+        try:
+            _GLYPHS[key] = ImageTk.PhotoImage(glyph_pil(name, size, color)) if HAVE_PIL else None
+        except Exception:
+            _GLYPHS[key] = None
+    return _GLYPHS[key]
+
+
+def glabel(parent, text, name, color, bg, font, size=None, **kw):
+    """Rótulo com ícone desenhado na frente do texto (cai para só texto sem Pillow)."""
+    img = glyph(name, size or max(10, int(font[1] * 1.45)), color)
+    if img:
+        return tk.Label(parent, text=("  " + text) if text else "", image=img, compound="left", bg=bg, fg=color,
+                        font=font, **kw)
+    return tk.Label(parent, text=text, bg=bg, fg=color, font=font, **kw)
+
+
+# ---------- temas prontos ----------
+def _dark_theme(bg, surface, elev, border, sidebar, fg, muted, subtle, select, icon_bg, tie, head,
+                green="#10B981", red="#EF4444", orange="#F59E0B", blue="#3B82F6", gold="#FACC15", vred="#F43F5E"):
+    return dict(BG=bg, SURFACE=surface, ELEV=elev, BORDER=border, SIDEBAR=sidebar, FG=fg, MUTED=muted, GREEN=green,
+                RED=red, ORANGE=orange, BLUE=blue, SUBTLE=subtle, SELECT_BG=select, ICON_BG=icon_bg, TIE=tie,
+                CARD_BG=surface, CARD_HEAD=head, VIBRANT_GOLD=gold, VIBRANT_RED=vred)
+
+
+THEMES.update({
+    "Hextech": _dark_theme("#060A13", "#0D1625", "#142139", "#1E2E4A", "#08101E", "#EEF3FA", "#93A6C2", "#566A8A",
+                           "#19294A", "#070E1A", "#31405C", "#122037", blue="#3BA7F5", gold="#F0C75E"),
+    "Noxus": _dark_theme("#0A0707", "#160F0F", "#211616", "#35221F", "#0F0A0A", "#F8F2F0", "#B39C98", "#6F5956",
+                         "#2B1919", "#0C0808", "#4A3836", "#1E1413", green="#22C55E", red="#FF4D4F", vred="#FF3B3B"),
+    "Ionia": _dark_theme("#080D0B", "#111915", "#19251F", "#23352C", "#0B120F", "#F2F8F4", "#9CB4A8", "#5C7467",
+                         "#1B2C24", "#09100C", "#34463D", "#16211B", green="#34D399", blue="#60A5FA"),
+    "Shurima": _dark_theme("#0D0B07", "#19150E", "#231D14", "#352C1E", "#110F0A", "#FBF6EC", "#BBAA86", "#776A4C",
+                           "#2C2416", "#0E0C08", "#4A4030", "#211B12", gold="#FFD166"),
+})
+ACCENTS.update({"Azul Hextech": "#4FB3F6", "Vermelho Noxus": "#E5484D", "Rosa Ionia": "#F472B6",
+                "Areia Shurima": "#F2B84B"})
+THEME_PRESETS = [  # (tema, cor de destaque que combina, descrição curta)
+    ("Escuro", "Dourado Huginn", "o clássico do Huginn"),
+    ("Hextech", "Dourado Hextech", "azul profundo e dourado"),
+    ("Noxus", "Vermelho Noxus", "preto e vermelho"),
+    ("Ionia", "Rosa Ionia", "verde escuro e rosa"),
+    ("Shurima", "Areia Shurima", "areia e dourado"),
+    ("Claro", "Dourado Huginn", "fundo claro"),
+]
+
+
+def theme_preview_pil(theme, accent, w=168, h=100):
+    """Miniatura do app num tema (menu lateral, um cartão com gráfico, botões)."""
+    t = THEMES[theme]
+    S = 2
+    W, H = w * S, h * S
+    im = Image.new("RGB", (W, H), hex_rgb(t["BG"]))
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, W * .22, H), fill=hex_rgb(t["SIDEBAR"]))
+    for i in range(5):
+        y = H * (.18 + i * .15)
+        if i == 1:
+            d.rounded_rectangle((W * .03, y - H * .045, W * .2, y + H * .045), 6, fill=hex_rgb(t["ELEV"]))
+            d.rectangle((W * .035, y - H * .03, W * .045, y + H * .03), fill=hex_rgb(accent))
+        d.rounded_rectangle((W * .07, y - 3, W * .17, y + 3), 3, fill=hex_rgb(t["MUTED"] if i != 1 else t["FG"]))
+    d.rounded_rectangle((W * .27, H * .1, W * .95, H * .55), 14, fill=hex_rgb(t["SURFACE"]), outline=hex_rgb(t["BORDER"]),
+                        width=2)
+    d.rounded_rectangle((W * .31, H * .17, W * .55, H * .23), 4, fill=hex_rgb(t["MUTED"]))
+    pts = [(W * (.31 + i * .085), H * (.46 - .22 * v)) for i, v in enumerate((.2, .35, .3, .55, .5, .8, .75))]
+    d.line(pts, fill=hex_rgb(accent), width=5, joint="curve")
+    for k, col in enumerate((t["GREEN"], t["RED"], t["GREEN"])):
+        x0 = W * (.27 + k * .235)
+        d.rounded_rectangle((x0, H * .63, x0 + W * .21, H * .9), 12, fill=hex_rgb(t["SURFACE"]),
+                            outline=hex_rgb(t["BORDER"]), width=2)
+        d.rounded_rectangle((x0 + W * .03, H * .7, x0 + W * .12, H * .75), 3, fill=hex_rgb(t["MUTED"]))
+        d.rounded_rectangle((x0 + W * .03, H * .79, x0 + W * .15, H * .84), 3, fill=hex_rgb(col))
+    out = Image.new("RGB", (W, H), hex_rgb(BG))
+    out.paste(im, (0, 0), rounded_mask((W, H), 16))
+    return out.resize((w, h), Image.LANCZOS)
+
+
+def empty_glow_pil(size, color, bg):
+    """Halo redondo e suave atrás do corvo nas telas vazias."""
+    S = 2
+    W = size * S
+    im = Image.new("RGB", (W, W), hex_rgb(bg))
+    m = Image.new("L", (W, W), 0)
+    ImageDraw.Draw(m).ellipse((W * .14, W * .14, W * .86, W * .86), fill=90)
+    m = m.filter(ImageFilter.GaussianBlur(W * .1))
+    im = Image.composite(Image.new("RGB", (W, W), hex_rgb(mix(bg, color, 0.55))), im, m)
+    ring = Image.new("L", (W, W), 0)
+    ImageDraw.Draw(ring).ellipse((W * .2, W * .2, W * .8, W * .8), outline=120, width=max(2, S * 2))
+    im = Image.composite(Image.new("RGB", (W, W), hex_rgb(mix(bg, color, 0.6))), im, ring)
+    return im.resize((size, size), Image.LANCZOS)
+
+
+def refresh_app_icons():
+    """Refaz os ícones do app (.ico) a partir das imagens grandes, com os tamanhos pequenos nítidos
+    (16, 24 e 32 px ganham um reforço de nitidez). Roda uma vez por versão do desenho."""
+    if not HAVE_PIL:
+        return
+    mark = os.path.join(cache_root(), "icones_v2.txt")
+    if os.path.exists(mark):
+        return
+    try:
+        for png, ico in ((BRASAO_PATH, BRASAO_ICO), (CORVO_PATH, CORVO_ICO)):
+            if not os.path.exists(png):
+                continue
+            src = Image.open(png).convert("RGBA")
+            sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
+            frames = []
+            for s_ in sizes:
+                fr = src.resize((s_, s_), Image.LANCZOS)
+                if s_ <= 48:
+                    fr = fr.filter(ImageFilter.UnsharpMask(radius=0.8, percent=140 if s_ <= 24 else 90, threshold=1))
+                frames.append(fr)
+            tmp = ico + ".novo"
+            frames[-1].save(tmp, format="ICO", sizes=[(s_, s_) for s_ in sizes], append_images=frames[:-1])
+            os.replace(tmp, ico)
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        with open(mark, "w") as f:
+            f.write(APP_VERSION)
+    except Exception as e:
+        boot_log(f"ícones do app: {e!r}")
+
+
+# ---------- abertura animada ----------
+def splash_shine_frames(img_pil, n=14):
+    """Quadros do brilho que atravessa o brasão na abertura."""
+    from PIL import ImageChops
+    w, h = img_pil.size
+    alpha = img_pil.split()[-1]
+    diag = _diag_index((w, h))
+    out = []
+    for k in range(n):
+        p = -0.2 + 1.4 * k / max(1, n - 1)
+        lut = [int(200 * max(0.0, 1 - abs(v / 255 - p) / 0.12) ** 1.4) for v in range(256)]
+        band = ImageChops.multiply(diag.point(lut), alpha)
+        fr = img_pil.copy()
+        fr.paste(Image.new("RGBA", (w, h), (255, 248, 225, 255)), (0, 0), band)
+        out.append(fr)
+    return out
+
+
+def raven_flyer(c, x, y, s, flap, color):
+    """Silhueta de corvo voando (asas para cima / para baixo) desenhada no canvas."""
+    up = math.sin(flap)
+    body = [x - s * 1.1, y, x - s * .3, y - s * .25, x + s * .5, y - s * .15, x + s * 1.0, y - s * .35,
+            x + s * 1.25, y - s * .2, x + s * .9, y, x + s * .3, y + s * .2, x - s * .5, y + s * .18]
+    wing_y = y - s * (1.1 * up)
+    wing = [x - s * .15, y - s * .1, x + s * .1, wing_y - s * .2, x + s * .55, wing_y, x + s * .35, y - s * .05]
+    wing2 = [x - s * .35, y - s * .05, x - s * .2, wing_y + s * .1, x + s * .15, wing_y + s * .15, x + s * .05, y]
+    return [c.create_polygon(body, fill=color, outline="", smooth=True, tags=("flyer",)),
+            c.create_polygon(wing2, fill=mix(color, BG, 0.35), outline="", smooth=True, tags=("flyer",)),
+            c.create_polygon(wing, fill=color, outline="", smooth=True, tags=("flyer",))]
 
 
 class BuildEditor:
@@ -15275,6 +15560,11 @@ class App:
                 w.destroy()
         for m in matches:
             self.match_card(self.hist_list.inner, m)
+        if not total and not append:
+            self.empty_state(self.hist_list.inner, "Seu histórico aparece aqui",
+                             "Abra o League of Legends com o Huginn aberto: eu busco as suas últimas partidas e "
+                             "guardo cada uma nova automaticamente.", bg=self.hist_list.inner.cget("bg")
+                             ).pack(fill="x", pady=30)
         if self.hist_offset < shown_max:
             rest = min(self.HIST_STEP, shown_max - self.hist_offset)
             more = pill_button(self.hist_list.inner, f"Mostrar mais {rest} partida{'s' if rest != 1 else ''} "
@@ -15793,8 +16083,8 @@ class App:
                                                                      if tl.get("small") else ""))
         if not tl["total"]:
             c = self.aram_card(box.inner)
-            tk.Label(c, text="Ainda não há partidas suficientes para a tier list", bg=SURFACE, fg=FG,
-                     font=(FONT_MED, 10, "bold")).pack(anchor="w")
+            self.empty_state(c, "Ainda não há partidas suficientes para a tier list",
+                             "Cada campeão precisa de 5 partidas coletadas.", bg=SURFACE, size=70).pack(fill="x")
             tk.Label(c, text="Cada campeão precisa de pelo menos 5 partidas coletadas. Rode o crawler na aba API da "
                              "Riot com a Fila ARAM ou ARAM: Caos. Enquanto isso, dá para consultar a tier list "
                              "pública do iTero no navegador.", bg=SURFACE, fg=MUTED, font=(FONT, 9), wraplength=700,
@@ -16301,12 +16591,13 @@ class App:
         box.clear()
         root = box.inner
         if not v or not v.get("cid"):
-            c = self.aram_card(root)
-            tk.Label(c, text="ARAM", bg=SURFACE, fg=FG, font=(FONT_HEAD, 14, "bold")).pack(anchor="w")
-            tk.Label(c, text="Quando você entrar numa seleção de ARAM ou ARAM: Caos, esta página abre sozinha com o "
-                             "seu campeão, os campeões do banco, o perfil de dano, os números do campeão e várias "
-                             "builds encontradas nos dados. Fora da partida, use \"Explorar campeão\" acima.",
-                     bg=SURFACE, fg=MUTED, font=(FONT, 9), wraplength=760, justify="left").pack(anchor="w", pady=4)
+            c = RoundFrame(root)
+            c.pack(fill="x")
+            self.empty_state(c, "Jogue uma partida de ARAM ou ARAM: Caos",
+                             "Na seleção, esta página abre sozinha com o seu campeão, o banco, as cartinhas e as "
+                             "builds. Fora da partida, escolha um campeão em \"Explorar campeão\" aqui em cima.",
+                             bg=SURFACE, action=("Ver a tier list de campeões", self.aram_show_tierlist)
+                             ).pack(fill="x", padx=10, pady=6)
             return
         self.aram_hint.config(text=f"Dados: {v['source_queue']} · {v['patch']}"
                                    + (f" · {v['data_note']}" if v.get("data_note") else ""))
@@ -16354,7 +16645,7 @@ class App:
             better = b["cid"] == best_cid if picks else \
                 (b["wr"] is not None and mine_wr is not None and b["wr"] > mine_wr + 1)
             if better:
-                tk.Label(cell, text="⭐ MELHOR", bg=SURFACE, fg=VIBRANT_GOLD, font=(FONT_MED, 7, "bold")).pack()
+                glabel(cell, "MELHOR", "star", VIBRANT_GOLD, SURFACE, (FONT_MED, 7, "bold"), size=10).pack()
             self.img_label(cell, self.icon(b["cid"], 44), border=GREEN if better else BORDER
                            ).pack(ipadx=1, ipady=1)
             bl, bc = b.get("tier") or ("?", MUTED)
@@ -17806,20 +18097,35 @@ class App:
         """Executa `fn` na thread da janela (Tkinter não aceita ser mexido por outras threads)."""
         self.q.put(("call", fn))
 
-    def empty_state(self, parent, title, sub, bg=None, size=96, width=None, height=270):
-
+    def empty_state(self, parent, title, sub, bg=None, size=96, width=None, height=270, action=None):
+        """Tela vazia ilustrada: o corvo do Huginn num halo da cor do app, um título, uma dica do que fazer
+        e (opcional) um botão que já leva para lá."""
         bg = SURFACE if bg is None else bg
-        """Tela vazia com o corvo apagado ao fundo, um título e uma frase curta (centralizados)."""
         f = tk.Frame(parent, bg=bg)
         if width:
-            f.configure(width=width, height=height)
+            f.configure(width=width, height=height + (44 if action else 0))
             f.pack_propagate(False)
-        img = raven_img(size, color=MUTED, alpha=0.22, eye=False)
+        box = int(size * 1.5)
+        cv = tk.Canvas(f, width=box, height=box, bg=bg, highlightthickness=0, bd=0)
+        cv.pack(pady=(14 if size >= 80 else 8, 2))
+        key = ("halo", box, accent_now(), bg)
+        halo = self.icon_cache.get(key)
+        if halo is None and HAVE_PIL:
+            try:
+                halo = self.icon_cache[key] = ImageTk.PhotoImage(empty_glow_pil(box, accent_now(), bg))
+            except Exception:
+                halo = None
+        if halo:
+            cv.create_image(box / 2, box / 2, image=halo)
+        img = raven_img(size, color=mix(bg, accent_now(), 0.85), alpha=0.9, eye=True)
         if img:
-            tk.Label(f, image=img, bg=bg).pack(pady=(22 if size >= 80 else 12, 6))
+            cv.create_image(box / 2, box / 2, image=img)
         tk.Label(f, text=title, bg=bg, fg=FG, font=(FONT_HEAD, 13, "bold")).pack()
-        auto_wrap(tk.Label(f, text=sub, bg=bg, fg=MUTED, font=(FONT, 10), justify="center")).pack(
-            fill="x", padx=40, pady=(4, 22))
+        tk.Label(f, text=sub, bg=bg, fg=MUTED, font=(FONT, 10), justify="center",
+                 wraplength=min(600, (width or 680) - 80)).pack(padx=40, pady=(4, 10 if action else 22))
+        if action:
+            text_, cb_ = action
+            pill_button(f, text_, cb_, primary=True).pack(pady=(0, 18))
         return f
 
     def setup_hover(self, root):
@@ -17969,7 +18275,8 @@ class App:
         nav = tk.Frame(navc, bg=SIDEBAR)
         nav_win = navc.create_window((0, 0), window=nav, anchor="nw")
         self.nav_canvas = navc
-        self.nav_more = tk.Label(sb, text="▾  mais opções (role)", bg=SIDEBAR, fg=SUBTLE, font=(FONT_MED, 8),
+        self.nav_more = tk.Label(sb, text="  mais opções (role)", bg=SIDEBAR, fg=SUBTLE, font=(FONT_MED, 8),
+                                 image=glyph("chev_down", 12, SUBTLE) or "", compound="left",
                                  cursor="hand2")
         self.nav_more.bind("<Button-1>", lambda e: navc.yview_scroll(3, "units"))
 
@@ -18054,7 +18361,7 @@ class App:
                 self.nav_more.pack(before=navc, side="bottom", fill="x", pady=(0, 2))
             elif not more and self.nav_more.winfo_ismapped():
                 self.nav_more.pack_forget()
-            self.nav_more.config(text="▾" if self.cfg.get("sidebar_collapsed") else "▾  mais opções (role)")
+            self.nav_more.config(text="" if self.cfg.get("sidebar_collapsed") else "  mais opções (role)")
         except Exception:
             pass
 
@@ -18843,6 +19150,7 @@ class App:
         self.lp_canvas.pack(fill="both", expand=True)
         self.lp_canvas.bind("<Configure>", lambda e: self.schedule_lp())
         self.lp_canvas.bind("<Motion>", self.lp_hover)
+        self.lp_canvas.bind("<Leave>", lambda e: self.lp_canvas.delete("tip"), add="+")
         self.lp_tip = tk.Label(b1, text="", bg=SURFACE, fg=MUTED, font=(FONT, 8), anchor="w")
         self.lp_tip.pack(fill="x")
         c2, self.dash_perf = make_card(grid, "Farm e desempenho · últimas 20", "zap")
@@ -19707,6 +20015,7 @@ class App:
             self._lp_anim = None
         c.delete("all")
         self.kda_bars = []
+        self.lp_points = []
         w, h = max(200, c.winfo_width()), max(120, c.winfo_height())
         pts = [(r["ts"], ladder_value(r["tier"], r["division"], r["lp"]), r) for r in self.dash.get("lp") or []]
         pts = [p for p in pts if p[1] is not None]
@@ -19731,6 +20040,8 @@ class App:
             return (pad_l + (t - t0) / (t1 - t0) * (w - pad_l - pad_r),
                     pad_t + (1 - (v - lo) / (hi - lo)) * (h - pad_t - pad_b))
         coords = [xy(t, v) for t, v, _ in pts]
+        self.lp_points = [(coords[i][0], coords[i][1], pts[i][2], pts[i - 1][2] if i else None)
+                          for i in range(len(pts))]
         for i in range(4):
             y = pad_t + i * (h - pad_t - pad_b) / 3
             c.create_line(pad_l, y, w - pad_r, y, fill=BORDER, dash=(2, 4))
@@ -19857,15 +20168,65 @@ class App:
         c.create_text(pad_l, h - 6, anchor="w", text=fmt(games[0]["created"]), fill=MUTED, font=(FONT_MONO, 8))
         c.create_text(w - pad_r, h - 6, anchor="e", text=fmt(games[-1]["created"]), fill=MUTED, font=(FONT_MONO, 8))
 
+    def chart_tip(self, c, x, y, lines, col, icon=None):
+        """Caixinha caprichada sobre o gráfico: ícone, título colorido e detalhes; fica sempre dentro do quadro."""
+        c.delete("tip")
+        w = max(150, max(len(t) for t, _ in lines) * 7 + (46 if icon else 20))
+        h = 18 + 17 * len(lines)
+        W, H = c.winfo_width(), c.winfo_height()
+        tx = x + 14 if x + 14 + w < W else x - 14 - w
+        ty = min(max(4, y - h / 2), max(4, H - h - 4))
+        round_rect(c, tx + 2, ty + 3, tx + w + 2, ty + h + 3, 10, fill=mix(c.cget("bg"), "#000000", 0.45), outline="",
+                   tags=("tip",))
+        round_rect(c, tx, ty, tx + w, ty + h, 10, fill=ELEV, outline=mix(ELEV, col, 0.6), tags=("tip",))
+        c.create_rectangle(tx + 1, ty + 9, tx + 4, ty + h - 9, fill=col, outline="", tags=("tip",))
+        ox = tx + 12
+        if icon:
+            c.create_image(tx + 12, ty + 10, anchor="nw", image=icon, tags=("tip",))
+            ox = tx + 44
+        for i, (text, fg) in enumerate(lines):
+            c.create_text(ox, ty + 10 + 17 * i, anchor="nw", text=text, fill=fg,
+                          font=(FONT_MED, 9, "bold") if i == 0 else (FONT, 8), tags=("tip",))
+        c.tag_raise("tip")
+
     def lp_hover(self, e):
+        c = self.lp_canvas
+        pts = getattr(self, "lp_points", None) if (self.dash or {}).get("mode") not in ("aram", "caos") else None
+        if pts and not getattr(self, "kda_bars", None):
+            near = min(pts, key=lambda p_: abs(p_[0] - e.x))
+            if abs(near[0] - e.x) <= 14:
+                x, y, r, prev = near
+                when = time.strftime("%d/%m %H:%M", time.localtime(r["ts"]))
+                d_ = None
+                if prev is not None:
+                    a_, b_ = ladder_value(prev["tier"], prev["division"], prev["lp"]), \
+                        ladder_value(r["tier"], r["division"], r["lp"])
+                    d_ = (b_ - a_) if a_ is not None and b_ is not None else None
+                col = GREEN if (d_ or 0) > 0 else RED if (d_ or 0) < 0 else ACCENT
+                c.delete("tiphl")
+                c.create_oval(x - 6, y - 6, x + 6, y + 6, outline=col, width=2, tags=("tiphl", "tip"))
+                self.chart_tip(c, x, y, [(tier_text(r["tier"], r["division"], r["lp"]), FG),
+                                         (when + (f"  ·  {d_:+d} PDL" if d_ is not None else ""), col)], col)
+                return
+            c.delete("tip")
         for x0, y0, x1, y1, g, v in getattr(self, "kda_bars", []):
             if x0 - 2 <= e.x <= x1 + 2 and y0 <= e.y <= y1:
+                col = GREEN if g["win"] else RED
+                when_ = time.strftime("%d/%m %H:%M", time.localtime(g["created"] / 1000))
+                c.delete("tiphl")
+                c.create_rectangle(x0 - 1, y0, x1 + 1, y1, outline=col, width=1, tags=("tiphl", "tip"))
+                self.chart_tip(c, (x0 + x1) / 2, e.y,
+                               [(f"{self.champs.name(g['champion_id'])} · {'Vitória' if g['win'] else 'Derrota'}", col),
+                                (f"{g['kills']}/{g['deaths']}/{g['assists']}  ·  KDA {v:.2f}".replace(".", ","), FG),
+                                (f"{when_}  ·  {g.get('damage') or 0:,} de dano".replace(",", "."), MUTED)],
+                               col, self.icon(g["champion_id"], 26))
                 when = time.strftime("%d/%m %H:%M", time.localtime(g["created"] / 1000))
                 self.lp_tip.config(text=f"{when} · {self.champs.name(g['champion_id'])} · "
                                         f"{g['kills']}/{g['deaths']}/{g['assists']} (KDA {v:.2f}) · "
                                         f"{'Vitória' if g['win'] else 'Derrota'} · {g.get('damage') or 0:,} de dano"
                                    .replace(",", "."))
                 return
+        c.delete("tip")
         if getattr(self, "kda_bars", None):
             self.lp_tip.config(text="Passe o mouse numa barra para ver a partida.")
 
@@ -20636,8 +20997,9 @@ class App:
         if not months:
             empty, eb = make_card(page)
             empty.pack(fill="x")
-            tk.Label(eb, text="Ainda não há relatórios fechados. O primeiro chega no início do próximo mês.",
-                     bg=SURFACE, fg=MUTED, font=(FONT, 10), anchor="w").pack(fill="x", padx=4)
+            self.empty_state(eb, "Ainda não há relatórios fechados",
+                             "O primeiro chega no início do próximo mês. Enquanto isso, veja a prévia do mês em "
+                             "andamento no botão aqui em cima.", bg=SURFACE, size=80).pack(fill="x")
             return
         for key in months:
             rep_ = self.db.monthly(key) or {}
@@ -21079,7 +21441,9 @@ class App:
             self.pulse_update_button()
         if hasattr(self, "upd_badge"):
             if ver and not self.upd_badge.winfo_ismapped():
-                self.upd_badge.config(text=f"⬆  Versão {ver} disponível")
+                ai = glyph("arrow_up", 14, GREEN)
+                self.upd_badge.config(text=f"  Versão {ver} disponível" if ai else f"Versão {ver} disponível",
+                                      image=ai or "", compound="left")
                 self.upd_badge.pack(before=self.nav_canvas, side="bottom", fill="x", padx=12, pady=(0, 4))
             elif not ver and self.upd_badge.winfo_ismapped():
                 self.upd_badge.pack_forget()
@@ -21245,6 +21609,32 @@ class App:
             return
         self.restart_into(ver, path)
 
+    def mark_accent(self, name):
+        for n, (sw, dot, lb, hexc) in getattr(self, "accent_swatches", {}).items():
+            on = n == name
+            col = mix(SURFACE, hexc, 0.25) if on else ELEV
+            sw.config(bg=col, highlightbackground=hexc if on else BORDER)
+            dot.config(bg=col)
+            lb.config(bg=col)
+
+    def pick_preset(self, theme, accent):
+        """Tema pronto: muda o fundo e a cor de destaque juntos (aplica ao reabrir o app)."""
+        self.cfg.set("accent", accent)
+        self.mark_accent(accent)
+        for tname, (sw, kids) in getattr(self, "theme_cards", {}).items():
+            on = tname == theme
+            col = mix(SURFACE, ACCENTS.get(accent, ACCENT), 0.14) if on else ELEV
+            sw.config(bg=col, highlightbackground=ACCENTS.get(accent, ACCENT) if on else BORDER)
+            for k_ in kids:
+                k_.config(bg=col)
+        if theme == (self.cfg.get("theme") or "Escuro") and theme == THEME:
+            self.cfg.set("theme", theme)
+            self.theme_msg.config(text=f"Tema {theme} com a cor \"{accent}\" salvos. Reabra o app para aplicar a cor.")
+            if not self.theme_btn.winfo_ismapped():
+                self.theme_btn.pack(side="top", anchor="w", pady=(2, 0))
+            return
+        self.pick_theme(theme)
+
     def pick_theme(self, name):
         if name == (self.cfg.get("theme") or "Escuro") and name == THEME:
             self.theme_msg.config(text=f"O tema {name} já está em uso.")
@@ -21252,7 +21642,7 @@ class App:
         self.cfg.set("theme", name)
         self.theme_msg.config(text=f"Tema \"{name}\" salvo. Clique em \"Reabrir agora\" (ou feche e abra o app).")
         if not self.theme_btn.winfo_ismapped():
-            self.theme_btn.pack(side="left", padx=(6, 0))
+            self.theme_btn.pack(side="top", anchor="w", pady=(2, 0))
 
     def restart_app(self):
         """Fecha e abre o app de novo (para aplicar tema/cor)."""
@@ -21451,20 +21841,29 @@ class App:
         trow = tk.Frame(b1, bg=SURFACE)
         trow.pack(anchor="w", pady=(8, 4))
         self.theme_msg = tk.Label(b1, text="", bg=SURFACE, fg=MUTED, font=(FONT, 9))
-        for tname, (tbg, tfg) in (("Escuro", ("#121620", "#F8FAFC")), ("Claro", ("#FFFFFF", "#111827"))):
+        self.theme_cards = {}
+        grid_t = tk.Frame(trow, bg=SURFACE)
+        grid_t.pack(side="top", anchor="w")
+        for n_, (tname, acc_name, desc) in enumerate(THEME_PRESETS):
             on = (cfg.get("theme") or "Escuro") == tname
-            sw = tk.Frame(trow, bg=mix(SURFACE, ACCENT, 0.18) if on else ELEV, cursor="hand2",
-                          highlightthickness=1, highlightbackground=ACCENT if on else BORDER)
-            sw.pack(side="left", padx=(0, 10))
-            prev = tk.Canvas(sw, width=40, height=26, bg=sw["bg"], highlightthickness=0)
-            round_rect(prev, 2, 2, 38, 24, 5, fill=tbg, outline=BORDER)
-            prev.create_line(8, 10, 30, 10, fill=tfg, width=2)
-            prev.create_line(8, 16, 22, 16, fill=ACCENT, width=2)
-            prev.pack(side="left", padx=(10, 6), pady=8)
-            lb = tk.Label(sw, text=tname, bg=sw["bg"], fg=FG, font=(FONT_MED, 9))
-            lb.pack(side="left", padx=(0, 12))
-            for wdg in (sw, prev, lb):
-                wdg.bind("<Button-1>", lambda e, n=tname: self.pick_theme(n))
+            sw = tk.Frame(grid_t, bg=mix(SURFACE, ACCENT, 0.14) if on else ELEV, cursor="hand2",
+                          highlightthickness=2, highlightbackground=ACCENT if on else BORDER)
+            sw.grid(row=n_ // 3, column=n_ % 3, padx=(0, 12), pady=(0, 12), sticky="w")
+            key_ = ("tema", tname)
+            if key_ not in self.icon_cache and HAVE_PIL:
+                try:
+                    self.icon_cache[key_] = ImageTk.PhotoImage(theme_preview_pil(tname, ACCENTS[acc_name]))
+                except Exception:
+                    self.icon_cache[key_] = None
+            prev = tk.Label(sw, image=self.icon_cache.get(key_) or "", bg=sw["bg"], cursor="hand2")
+            prev.pack(padx=8, pady=(8, 4))
+            lb = tk.Label(sw, text=tname, bg=sw["bg"], fg=FG, font=(FONT_HEAD, 10, "bold"), cursor="hand2")
+            lb.pack(anchor="w", padx=10)
+            lb2 = tk.Label(sw, text=desc, bg=sw["bg"], fg=MUTED, font=(FONT, 8), cursor="hand2")
+            lb2.pack(anchor="w", padx=10, pady=(0, 8))
+            for wdg in (sw, prev, lb, lb2):
+                wdg.bind("<Button-1>", lambda e, n=tname, a=acc_name: self.pick_preset(n, a))
+            self.theme_cards[tname] = (sw, (prev, lb, lb2))
         self.theme_btn = pill_button(trow, "Reabrir agora para aplicar", self.restart_app, primary=True)
         self.theme_msg.pack(anchor="w", pady=(2, 10))
         tk.Label(b1, text="Cor de destaque (vale depois de reabrir o app)", bg=SURFACE, fg=FG,
@@ -21473,17 +21872,19 @@ class App:
         row.pack(anchor="w", pady=(10, 4))
         current = cfg.get("accent") or "Dourado Huginn"
         self.accent_msg = tk.Label(b1, text="", bg=SURFACE, fg=MUTED, font=(FONT, 9))
-        for name, hexc in ACCENTS.items():
+        self.accent_swatches = {}
+        for n_, (name, hexc) in enumerate(ACCENTS.items()):
             sw = tk.Frame(row, bg=ELEV if name != current else mix(SURFACE, hexc, 0.25), cursor="hand2",
                           highlightthickness=1, highlightbackground=hexc if name == current else BORDER)
-            sw.pack(side="left", padx=(0, 10))
+            sw.grid(row=n_ // 4, column=n_ % 4, padx=(0, 10), pady=(0, 8), sticky="ew")
             dot = tk.Canvas(sw, width=22, height=22, bg=sw["bg"], highlightthickness=0)
             dot.create_oval(2, 2, 20, 20, fill=hexc, outline="")
             dot.pack(side="left", padx=(10, 6), pady=8)
             lb = tk.Label(sw, text=name, bg=sw["bg"], fg=FG, font=(FONT_MED, 9))
             lb.pack(side="left", padx=(0, 12))
+            self.accent_swatches[name] = (sw, dot, lb, hexc)
             for wdg in (sw, dot, lb):
-                wdg.bind("<Button-1>", lambda e, n=name: (cfg.set("accent", n), self.accent_msg.config(
+                wdg.bind("<Button-1>", lambda e, n=name: (cfg.set("accent", n), self.mark_accent(n), self.accent_msg.config(
                     text=f"Cor \"{n}\" salva. Feche e abra o app para aplicar.")))
         self.accent_msg.pack(anchor="w", pady=(4, 0))
         trow2 = tk.Frame(b1, bg=SURFACE)
@@ -22379,35 +22780,35 @@ class App:
         box = RoundFrame(t)
         pad = dict(padx=16)
 
-        def title(text, sub="", color=None):
+        def title(text, sub="", color=None, icon=None):
 
             color = ACCENT if color is None else color
             r = tk.Frame(box, bg=SURFACE)
             r.pack(fill="x", pady=(16, 8), **pad)
-            tk.Label(r, text=text, bg=SURFACE, fg=color, font=(FONT_HEAD, 12, "bold")).pack(side="left")
+            glabel(r, text, icon, color, SURFACE, (FONT_HEAD, 12, "bold"), size=16).pack(side="left")
             if sub:
                 tk.Label(r, text=sub, bg=SURFACE, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=10)
 
         # ===== 1) qual campeão pegar =====
         picks = v.get("picks") or []
         if picks:
-            title("🎴  QUAL CAMPEÃO PEGAR", f"você + banco · {v.get('queue_name', 'ARAM')}" +
-                  (" · poucos dados ainda" if v.get("picks_small") else ""))
+            title("QUAL CAMPEÃO PEGAR", f"você + banco · {v.get('queue_name', 'ARAM')}" +
+                  (" · poucos dados ainda" if v.get("picks_small") else ""), icon="cards")
             mine_o = next((o for o in picks if o["mine"]), None)
             best = picks[0]
             rr = v.get("rerolls")
             if best["mine"]:
-                head, col = f"✅  Seu {best['name']} já é a melhor opção entre você e o banco.", GREEN
+                head, col, hic = f"Seu {best['name']} já é a melhor opção entre você e o banco.", GREEN, "check"
             elif mine_o and best["score"] - mine_o["score"] >= 1.0:
-                head, col = f"⭐  Vale trocar: pegue {best['name']} do banco!", VIBRANT_GOLD
+                head, col, hic = f"Vale trocar: pegue {best['name']} do banco!", VIBRANT_GOLD, "star"
             else:
-                head, col = (f"⚖  {best['name']} (banco) e o seu {mine_o['name'] if mine_o else 'campeão'} estão "
-                             f"parecidos: fique com o que você joga melhor."), FG
-            tk.Label(box, text=head, bg=SURFACE, fg=col, font=(FONT_HEAD, 13, "bold"), wraplength=W - 40,
-                     justify="left").pack(anchor="w", **pad)
+                head, col, hic = (f"{best['name']} (banco) e o seu {mine_o['name'] if mine_o else 'campeão'} estão "
+                             f"parecidos: fique com o que você joga melhor."), FG, "scale"
+            glabel(box, head, hic, col, SURFACE, (FONT_HEAD, 13, "bold"), size=18, wraplength=W - 40,
+                   justify="left").pack(anchor="w", **pad)
             if rr and rr[0] and best["score"] < -0.5:
-                tk.Label(box, text=f"🎲  Todas as opções estão fracas: vale usar uma troca (você tem {rr[0]}).",
-                         bg=SURFACE, fg=ORANGE, font=(FONT_MED, 10, "bold")).pack(anchor="w", pady=(4, 0), **pad)
+                glabel(box, f"Todas as opções estão fracas: vale usar uma troca (você tem {rr[0]}).", "dice", ORANGE,
+                       SURFACE, (FONT_MED, 10, "bold"), size=15).pack(anchor="w", pady=(4, 0), **pad)
             grid = tk.Frame(box, bg=SURFACE)
             grid.pack(anchor="w", pady=(10, 0), **pad)
             cw, chh, gap = 122, 214, 10
@@ -22486,8 +22887,8 @@ class App:
                 tk.Label(r, image=self.icon(o["cid"], 22) or self.blank(22), bg=SURFACE).pack(side="left")
                 tk.Label(r, text=f" {o['name']}: ", bg=SURFACE, fg=FG, font=(FONT_MED, 10, "bold")).pack(side="left")
                 for txt, good in o["why"]:
-                    tk.Label(r, text=("✔ " if good else "✖ ") + txt, bg=SURFACE, fg=GREEN if good else RED,
-                             font=(FONT, 9)).pack(side="left", padx=(0, 10))
+                    glabel(r, txt, "check" if good else "x", GREEN if good else RED, SURFACE, (FONT, 9),
+                           size=12).pack(side="left", padx=(0, 10))
             allies = v.get("allies") or []
             if allies:
                 r = tk.Frame(box, bg=SURFACE)
@@ -22514,7 +22915,7 @@ class App:
             items = ((v.get("generic") or {}).get("items") or [])[:6]
             src = f"build genérica de {(v.get('generic') or {}).get('cls', 'classe')} (sem dados deste campeão ainda)"
         if items:
-            title(f"🛠  BUILD DE ARAM · {v.get('name', '')}", src, VIBRANT_GOLD)
+            title(f"BUILD DE ARAM · {v.get('name', '')}", src, VIBRANT_GOLD, icon="wrench")
             r = tk.Frame(box, bg=SURFACE)
             r.pack(anchor="w", **pad)
             for n, iid in enumerate(items, 1):
@@ -22540,7 +22941,8 @@ class App:
         rr = v.get("riot") or {}
         ids = rr.get("ids") or {}
         if ids.get("keystone"):
-            title("✨  RUNAS E FEITIÇOS", f"recomendação da Riot para ARAM ({rr.get('date', '')})", "#A78BFA")
+            title("RUNAS E FEITIÇOS", f"recomendação da Riot para ARAM ({rr.get('date', '')})", "#A78BFA",
+                  icon="sparkle")
             r = tk.Frame(box, bg=SURFACE)
             r.pack(anchor="w", **pad)
             ks = tk.Frame(r, bg=SURFACE)
@@ -22575,14 +22977,15 @@ class App:
         tips = []
         cls = next((c for c in ch.get("tags") or [] if c in ARAM_CLASS_TIPS), None)
         if cls:
-            tips.append(("🏟", ARAM_CLASS_TIPS[cls]))
-        tips += [("💡", x) for x in (mine or {}).get("allytips", [])[:3]]
+            tips.append(("arena", ARAM_CLASS_TIPS[cls]))
+        tips += [("bulb", x) for x in (mine or {}).get("allytips", [])[:3]]
         if tips:
-            title("💡  DICAS", f"{v.get('name', '')} no ARAM", GREEN)
+            title("DICAS", f"{v.get('name', '')} no ARAM", GREEN, icon="bulb")
             for ic, tip in tips:
                 r = tk.Frame(box, bg=SURFACE)
                 r.pack(fill="x", pady=(0, 6), **pad)
-                tk.Label(r, text=ic, bg=SURFACE, fg=FG, font=(FONT, 11)).pack(side="left", anchor="n")
+                tk.Label(r, image=glyph(ic, 16, GREEN if ic == "bulb" else ACCENT) or "", text="" if HAVE_PIL else "•",
+                         bg=SURFACE, fg=FG, font=(FONT, 11)).pack(side="left", anchor="n", pady=(2, 0))
                 tk.Label(r, text=tip, bg=SURFACE, fg=FG, font=(FONT, 10), wraplength=W - 90, justify="left"
                          ).pack(side="left", padx=8, anchor="w")
         tk.Frame(box, bg=SURFACE, height=12).pack()
@@ -23096,10 +23499,27 @@ class Splash:
             pass
         c = self.c = tk.Canvas(self.win, width=self.W, height=self.H, bg=BG, highlightthickness=0)
         c.pack()
-        img = brasao_img(128) or raven_img(110)
-        if img:
-            c.create_image(self.W / 2, 104, image=img)
-        c.create_text(self.W / 2, 196, text="Huginn", fill=FG, font=(FONT_HEAD, 24, "bold"))
+        self.t0 = time.time()
+        self.frames_in, self.frames_shine = [], []
+        try:
+            if HAVE_PIL and os.path.exists(BRASAO_PATH):
+                base = Image.open(BRASAO_PATH).convert("RGBA").resize((128, 128), Image.LANCZOS)
+                for k in range(9):                    # o brasão "chega" crescendo de 82% até o tamanho certo
+                    sz = int(128 * (0.82 + 0.18 * ease_out((k + 1) / 9)))
+                    fr = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+                    sm = base.resize((sz, sz), Image.LANCZOS)
+                    a_ = sm.split()[-1].point(lambda v, k=k: int(v * min(1.0, 0.25 + k / 7)))
+                    sm.putalpha(a_)
+                    fr.paste(sm, ((128 - sz) // 2, (128 - sz) // 2), sm)
+                    self.frames_in.append(ImageTk.PhotoImage(fr))
+                self.frames_shine = [ImageTk.PhotoImage(f) for f in splash_shine_frames(base)]
+                self.base_img = ImageTk.PhotoImage(base)
+        except Exception:
+            self.frames_in = self.frames_shine = []
+        img = None if self.frames_in else (brasao_img(128) or raven_img(110))
+        self.crest = c.create_image(self.W / 2, 104, image=self.frames_in[0] if self.frames_in else img)
+        self.title = c.create_text(self.W / 2, 208, text="Huginn", fill=mix(BG, FG, 0.1), font=(FONT_HEAD, 24, "bold"))
+        self.flyer = []
         self.msg = c.create_text(self.W / 2, 236, text="Abrindo…", fill=MUTED, font=(FONT, 9))
         self.bx0, self.bx1, self.by = 70, self.W - 70, 262
         round_rect(c, self.bx0, self.by, self.bx1, self.by + 6, 3, fill=mix(BG, FG, 0.10), outline="")
@@ -23112,6 +23532,37 @@ class Splash:
         self.win.update()
         self.tick()
 
+    def animate_frame(self):
+        """Brasão chegando, nome subindo, brilho passando pelo brasão e um corvo cruzando a tela."""
+        t = time.time() - self.t0
+        c = self.c
+        if not motion():
+            if self.frames_in:
+                c.itemconfigure(self.crest, image=self.base_img)
+            c.coords(self.title, self.W / 2, 196)
+            c.itemconfigure(self.title, fill=FG)
+            return
+        if self.frames_in:
+            if t < 0.32:
+                c.itemconfigure(self.crest, image=self.frames_in[min(len(self.frames_in) - 1, int(t / 0.32 * 9))])
+            else:
+                st = (t - 0.55) % 2.6                      # o brilho passa de tempos em tempos
+                if 0 <= st < 0.7 and t > 0.55:
+                    k = int(st / 0.7 * len(self.frames_shine))
+                    c.itemconfigure(self.crest, image=self.frames_shine[min(k, len(self.frames_shine) - 1)])
+                else:
+                    c.itemconfigure(self.crest, image=self.base_img)
+        k = ease_out(min(1.0, max(0.0, (t - 0.15) / 0.45)))
+        c.coords(self.title, self.W / 2, 208 - 12 * k)
+        c.itemconfigure(self.title, fill=mix(BG, FG, 0.1 + 0.9 * k))
+        c.delete("flyer")
+        ft = t - 0.2
+        if 0 <= ft < 2.4:                                  # o corvo atravessa da direita para a esquerda
+            x = self.W + 30 - (self.W + 80) * (ft / 2.4)
+            y = 40 + 10 * math.sin(ft * 3)
+            raven_flyer(c, x, y, 13, ft * 16, mix(BG, ACCENT, 0.7))
+            c.tag_lower("flyer")
+
     def step(self, frac, text=None):
         self.target = max(self.target, min(1.0, frac))
         if text and self.alive:
@@ -23122,6 +23573,10 @@ class Splash:
     def tick(self):
         if not self.alive:
             return
+        try:
+            self.animate_frame()
+        except Exception:
+            pass
         self.shown += (self.target - self.shown) * 0.18          # barra anda suave até o alvo
         if self.target < 0.9:
             self.target = min(0.9, self.target + 0.002)          # nunca parece "travada"
@@ -23468,6 +23923,9 @@ def _main():
     if detach_from_console():
         return                                     # a cópia nova (sem janela preta) segue daqui
     # reescreve o .bat só depois que o .bat antigo terminou (o Prompt de Comando lê o arquivo enquanto roda)
+    ti_ = threading.Timer(20, refresh_app_icons)
+    ti_.daemon = True
+    ti_.start()
     t_ = threading.Timer(15, fix_launchers)
     t_.daemon = True
     t_.start()

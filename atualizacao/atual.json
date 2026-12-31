@@ -1,12 +1,12 @@
 {
- "versao": "4.14.0",
+ "versao": "4.15.0",
  "arquivo": "lol_pre_partida.py",
- "sha256": "f39d572b0ffec9ac4c9db2f656f9ebc475fa4379f2703d959bfa398f47cc4d15",
- "tamanho": 1371055,
+ "sha256": "484b4483395698e4733cd12dbec17eb154f322c22138d5091e510359b5fedbb4",
+ "tamanho": 1395057,
  "novidades": [
-  "Troca de página com transição e a barra do menu correndo até a página aberta.",
-  "Números do Painel contam ao entrar; calendário e últimas partidas se desenham.",
-  "Avisos novos que deslizam do canto (cartinha marcada, build recalculada, conquista, atualização).",
-  "Cartões acendem ao passar o mouse; XP conta no fim da partida; opção Reduzir animações nos Ajustes."
+  "Temas prontos: Hextech, Noxus, Ionia e Shurima, com miniatura nos Ajustes (e o tema Claro corrigido).",
+  "Ícones próprios desenhados no lugar dos emojis; telas vazias com o corvo e uma dica do que fazer.",
+  "Gráficos com caixinha caprichada ao passar o mouse (campeão, resultado, KDA, PdL).",
+  "Abertura animada e ícone do app mais nítido na barra de tarefas."
  ]
 }
