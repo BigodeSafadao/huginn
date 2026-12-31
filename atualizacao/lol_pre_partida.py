@@ -7839,6 +7839,7 @@ DEFAULT_CONFIG = {
     "auto_page": True,
     "dash_collapsed": {},             # blocos do Painel minimizados (bloco -> True)
     "champ_tint": True,               # bordas e destaques com a cor do campeão da partida
+    "reduce_motion": False,           # Ajustes → Reduzir animações (tudo parado, para PC mais fraco)
     "resume_page": "",                # página para voltar depois de uma atualização
     "update_online": True,            # procura versão nova no GitHub ao abrir o app
     "update_checked": 0,                # abre a tela certa sozinho (seleção, build, painel)
@@ -10520,6 +10521,9 @@ class RoundFrame(tk.Frame):
         outline = self._outline
         if TINT and outline == BORDER:                 # borda padrão ganha um toque da cor do campeão
             outline = mix(BORDER, TINT, 0.45)
+        hot = getattr(self, "_hot", False)
+        if hot:
+            outline = accent_now()
         sig = (w, h, self._fill, outline)
         if w < 4 or h < 4 or sig == self._last:
             return
@@ -10527,7 +10531,16 @@ class RoundFrame(tk.Frame):
         cv = self._cv
         cv.delete("all")
         r = min(self._r, w // 2, h // 2)
-        round_rect(cv, 0, 0, w - 1, h - 1, r, fill=self._fill, outline=outline or self._fill)
+        round_rect(cv, 0, 0, w - 1, h - 1, r, fill=self._fill, outline=outline or self._fill, width=2 if hot else 1)
+
+    def hoverable(self):
+        """Borda acende ao passar o mouse (para cartões clicáveis)."""
+        def on(v):
+            self._hot = v
+            self._last = None
+            self._redraw()
+        self.after_idle(lambda: hover_glow(self, on))
+        return self
 
     def configure(self, cnf=None, **kw):
         if cnf:
@@ -10917,8 +10930,20 @@ class AugCard(tk.Canvas):
             self.configure(cursor="hand2")
             self.bind("<Button-1>", self.clicked)
         self.bind("<Configure>", self._resized)
+        self.hot = False
+        self.bind("<Enter>", lambda e: self.set_hot(True), add="+")
+        self.bind("<Leave>", lambda e: self.set_hot(False), add="+")
         if self.rarity == "Prismático" and HAVE_PIL:
             _Shine.add(self)
+
+    def set_hot(self, v):
+        self.hot = v
+        self.delete("glow")
+        if v and not self.busy:
+            light = RARITY_METAL.get(self.rarity, RARITY_METAL["Prata"])[0]
+            round_rect(self, 1, 1, self.w - 2, self.h - 2, 14, fill="", outline=light, width=2, tags=("glow",))
+            round_rect(self, 3, 3, self.w - 4, self.h - 4, 12, fill="", outline=mix(self.bgc, light, 0.35),
+                       width=1, tags=("glow",))
 
     # ---------- desenho ----------
     def _resized(self, e):
@@ -11061,10 +11086,12 @@ class AugCard(tk.Canvas):
             self.face_item = round_rect(self, 0, 0, w - 1, h - 1, 14, fill=body_col, outline=self.col, width=2)
             self.tag_lower(self.face_item)
         self.face_key = (w, h, self.rarity, self.bgc, bool(strong))
+        if getattr(self, "hot", False):
+            self.set_hot(True)
 
     # ---------- brilho (prismática) ----------
     def shine_step(self, now):
-        if self.busy or self.face_item is None:
+        if self.busy or self.face_item is None or not motion():
             return
         t = (now + self.phase) % _Shine.PERIOD
         if t > _Shine.SWEEP:
@@ -11091,7 +11118,7 @@ class AugCard(tk.Canvas):
 
     def flip(self, then):
         """A carta "vira": a frente estreita até sumir, o verso abre, e só então a lista se atualiza."""
-        if not HAVE_PIL:
+        if not HAVE_PIL or not motion():
             then and then()
             return
         self.busy = True
@@ -11847,7 +11874,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.13.0"
+APP_VERSION = "4.14.0"
 
 try:
     import pystray
@@ -11964,7 +11991,7 @@ def tween_text(old, new, t):
 
 def animate(widget, setter, old, new, ms=650):
     """Faz o texto "contar" de `old` até `new` com desaceleração no final (ease-out)."""
-    if old == new:
+    if old == new or not motion():
         setter(new)
         return
     steps = max(1, ms // 16)
@@ -13602,8 +13629,8 @@ class EndgameCard:
             y = 452
             round_rect(c, 40, y - 18, W - 40, y + 36, 12, fill=mix(BG, VIBRANT_GOLD, 0.08),
                        outline=mix(BG, VIBRANT_GOLD, 0.35))
-            c.create_text(60, y - 2, anchor="w", text=f"+{pr['xp']} XP", fill=VIBRANT_GOLD,
-                          font=(FONT_HEAD, 15, "bold"))
+            xp_item = c.create_text(60, y - 2, anchor="w", text=f"+{pr['xp']} XP", fill=VIBRANT_GOLD,
+                                    font=(FONT_HEAD, 15, "bold"))
             detail = " · ".join(f"{n} +{v}" for n, v in pr["parts"])
             c.create_text(160, y - 2, anchor="w", text=detail, fill=MUTED, font=(FONT, 9), width=W - 220)
             lvl = f"NÍVEL {pr['level']}" + ("  ·  SUBIU DE NÍVEL!" if pr["level_up"] else f"  ·  {level_title(pr['level']).upper()}")
@@ -13613,6 +13640,7 @@ class EndgameCard:
             frac = pr["into"] / max(1, pr["need"])
             self.xp_bar = round_rect(c, bx0, y + 15, bx0 + max(10, (bx1 - bx0) * frac), y + 25, 5,
                                      fill=VIBRANT_GOLD, outline="")
+            self.animate_xp(pr, xp_item, bx0, bx1, y)
             if pr.get("new_ach"):
                 c.create_text(W / 2, y + 52, text="CONQUISTA DESBLOQUEADA: " + ", ".join(pr["new_ach"]).upper(),
                               fill=VIBRANT_GOLD, font=(FONT_MED, 9, "bold"), width=W - 80)
@@ -13626,6 +13654,59 @@ class EndgameCard:
         self.win.bind("<Escape>", lambda e: self.close())
         self.fade_in()
         self.win.after(45000, self.close)            # some sozinho depois de 45 s
+
+    def animate_xp(self, pr, xp_item, bx0, bx1, y):
+        """O XP ganho conta de 0 até o valor e a barra de nível enche; se subiu de nível, ela completa,
+        solta um brilho e recomeça no nível novo."""
+        if not motion():
+            return
+        c = self.c
+        need = max(1, pr["need"])
+        gain = int(pr.get("xp") or 0)
+        end = pr["into"] / need
+        start = 0.0 if pr.get("level_up") else max(0.0, (pr["into"] - gain) / need)
+
+        def bar(f):
+            c.coords(self.xp_bar, *self._bar_pts(bx0, y + 15, bx0 + max(10, (bx1 - bx0) * f), y + 25, 5))
+
+        def burst():
+            cols = [VIBRANT_GOLD, ACCENT, "#FFFFFF", GREEN]
+            parts = []
+            for _ in range(36):
+                it = c.create_oval(bx1 - 3, y + 17, bx1 + 3, y + 23, fill=random.choice(cols), outline="")
+                parts.append([it, random.uniform(-5, 3), random.uniform(-6, 1)])
+
+            def fly(i=0):
+                try:
+                    for p_ in parts:
+                        p_[2] += 0.35
+                        c.move(p_[0], p_[1], p_[2])
+                    if i < 34:
+                        c.after(16, lambda: fly(i + 1))
+                    else:
+                        for p_ in parts:
+                            c.delete(p_[0])
+                except tk.TclError:
+                    pass
+            fly()
+
+        def phase2():
+            if pr.get("level_up"):
+                burst()
+                run_anim(c, 450, lambda k: bar(end * k))
+
+        c.itemconfigure(xp_item, text="+0 XP")
+        bar(start)
+
+        def go():
+            animate(c, lambda t_: c.itemconfigure(xp_item, text=t_), "+0 XP", f"+{gain} XP", 900)
+            run_anim(c, 900, lambda k: bar(start + ((1.0 if pr.get("level_up") else end) - start) * k), phase2)
+        c.after(450, go)
+
+    @staticmethod
+    def _bar_pts(x0, y0, x1, y1, r):
+        return [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
+                x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
 
     def find_mvp(self, r):
         try:
@@ -14042,6 +14123,357 @@ class ShareCardWindow:
             ok = False
         self.msg.config(text="Copiado! Cole com Ctrl+V no WhatsApp ou no Discord." if ok else
                         "Não deu para copiar. Use \"Salvar imagem\".", fg=GREEN if ok else ORANGE)
+
+
+# ----------------------------------------------------------------------------
+# 4.14 — FLUIDEZ: transições, avisos padronizados, brilho ao passar o mouse
+# ----------------------------------------------------------------------------
+REDUCE_MOTION = [False]          # Ajustes → "Reduzir animações"
+
+
+def motion():
+    """True quando as animações estão ligadas (o padrão)."""
+    return not REDUCE_MOTION[0]
+
+
+def run_anim(widget, ms, frame, done=None, ease=None):
+    """Chama frame(k) com k de 0 a 1 (com desaceleração) ao longo de `ms`; para sozinho se o widget sumir.
+    Com "Reduzir animações" ligado vai direto para o último quadro."""
+    ease = ease or ease_out
+    if not motion() or ms <= 0:
+        try:
+            frame(1.0)
+        except tk.TclError:
+            pass
+        if done:
+            done()
+        return
+    t0 = time.time()
+
+    def step():
+        try:
+            if not widget.winfo_exists():
+                return
+        except Exception:
+            return
+        k = min(1.0, (time.time() - t0) * 1000 / ms)
+        try:
+            frame(ease(k))
+        except tk.TclError:
+            return
+        if k < 1:
+            widget.after(15, step)
+        elif done:
+            done()
+    step()
+
+
+def hover_glow(container, on_change, targets=None):
+    """Liga o efeito de passar o mouse num cartão feito de vários widgets: entra em qualquer parte → on_change(True);
+    sai do cartão inteiro → on_change(False)."""
+    state = {"on": False}
+
+    def inside():
+        try:
+            x, y = container.winfo_pointerxy()
+            w = container.winfo_containing(x, y)
+        except Exception:
+            return False
+        while w is not None:
+            if w is container:
+                return True
+            w = getattr(w, "master", None)
+        return False
+
+    def enter(e=None):
+        if not state["on"]:
+            state["on"] = True
+            on_change(True)
+
+    def leave(e=None):
+        def check():
+            try:
+                if state["on"] and not inside():
+                    state["on"] = False
+                    on_change(False)
+            except Exception:
+                pass
+        try:
+            container.after(25, check)
+        except tk.TclError:
+            pass
+
+    def walk(w):
+        w.bind("<Enter>", enter, add="+")
+        w.bind("<Leave>", leave, add="+")
+        for ch in w.winfo_children():
+            walk(ch)
+    for t in (targets or [container]):
+        walk(t)
+
+
+def hover_ring(widget, base=None):
+    """Item clicável: um anel fino da cor de destaque acende ao passar o mouse."""
+    try:
+        base = base or widget.master.cget("bg")
+        widget.configure(highlightthickness=1, highlightbackground=base, highlightcolor=base)
+    except tk.TclError:
+        return
+
+    def on(v):
+        try:
+            widget.configure(highlightbackground=accent_now() if v else base)
+        except tk.TclError:
+            pass
+    hover_glow(widget, on)
+
+
+def hover_bg(frame, hot):
+    """Cartão feito de widgets: o fundo inteiro clareia um pouco ao passar o mouse."""
+    orig = {}
+
+    def collect(w):
+        try:
+            orig[w] = w.cget("bg")
+        except tk.TclError:
+            pass
+        for ch in w.winfo_children():
+            collect(ch)
+    collect(frame)
+
+    def on(v):
+        for w, c in orig.items():
+            try:
+                w.configure(bg=hot if (v and c == orig.get(frame)) else c)
+            except tk.TclError:
+                pass
+    hover_glow(frame, on)
+
+
+def reveal(cv, ms=650, delay=0):
+    """O desenho do canvas aparece da esquerda para a direita (uma cortina da cor do fundo recolhe)."""
+    if not motion():
+        return
+    try:
+        w, h = cv.winfo_width(), cv.winfo_height()
+        if w < 4 or h < 4:
+            w, h = int(cv.cget("width")), int(cv.cget("height"))
+        bg = cv.cget("bg")
+    except tk.TclError:
+        return
+    cover = cv.create_rectangle(0, 0, w + 2, h + 2, fill=bg, outline="")
+
+    def frame(k):
+        cv.coords(cover, w * k, 0, w + 2, h + 2)
+
+    def start():
+        run_anim(cv, ms, frame, lambda: cv.winfo_exists() and cv.delete(cover))
+    if delay:
+        cv.after(delay, start)
+    else:
+        start()
+
+
+def canvas_card_hover(cv, cards):
+    """Cartões desenhados num só canvas: o que está sob o mouse ganha borda acesa.
+    cards = [(x0, y0, x1, y1, item_da_borda, cor, largura)]"""
+    state = {"cur": None}
+
+    def set_(idx):
+        if idx == state["cur"]:
+            return
+        for i, (x0, y0, x1, y1, it, col, wd) in enumerate(cards):
+            try:
+                if i == idx:
+                    cv.itemconfigure(it, outline=accent_now() if wd == 1 else mix(col, "#FFFFFF", 0.3),
+                                     width=wd + 1)
+                    cv.tag_raise(it)
+                else:
+                    cv.itemconfigure(it, outline=col, width=wd)
+            except tk.TclError:
+                return
+        state["cur"] = idx
+
+    def motion_(e):
+        idx = next((i for i, c in enumerate(cards) if c[0] <= e.x <= c[2] and c[1] <= e.y <= c[3]), None)
+        set_(idx)
+    cv.bind("<Motion>", motion_, add="+")
+    cv.bind("<Leave>", lambda e: set_(None), add="+")
+
+
+class Toast:
+    """Aviso padrão do app: desliza do canto (da janela do app, ou da tela se ele estiver escondido), mostra
+    um título e um texto, some sozinho com uma barrinha de tempo, e para enquanto o mouse está em cima."""
+    live = []                      # avisos na tela, de baixo para cima
+    W = 360
+
+    @staticmethod
+    def kinds():
+        return {"info": ("eye", BLUE), "ok": ("check", GREEN), "warn": ("zap", ORANGE), "update": ("download", GREEN),
+                "trophy": ("trophy", VIBRANT_GOLD), "card": ("layers", "#C084FC")}
+
+    def __init__(self, app, title, body="", kind="info", timeout=4.5, actions=None, key=None, screen=False):
+        self.app, self.key = app, key
+        root = app.root
+        if key:                                     # o mesmo tipo de aviso substitui o anterior
+            for t in list(Toast.live):
+                if t.key == key:
+                    t.close(fast=True)
+        icon, col = self.kinds().get(kind, self.kinds()["info"])
+        if kind == "info":
+            col = accent_now()
+        self.col = col
+        w = self.win = tk.Toplevel(root)
+        w.withdraw()
+        w.overrideredirect(True)
+        try:
+            w.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        w.configure(bg=col)
+        box = tk.Frame(w, bg=SURFACE)
+        box.pack(fill="both", expand=True, padx=(4, 1), pady=1)
+        top = tk.Frame(box, bg=SURFACE)
+        top.pack(fill="x", padx=(12, 8), pady=(10, 0))
+        img = ICONS.get(icon, 18, col)
+        if img:
+            tk.Label(top, image=img, bg=SURFACE).pack(side="left", padx=(0, 8), anchor="n")
+        tx = tk.Frame(top, bg=SURFACE)
+        tx.pack(side="left", fill="x", expand=True)
+        tk.Label(tx, text=title, bg=SURFACE, fg=FG, font=(FONT_HEAD, 11, "bold"), anchor="w", justify="left",
+                 wraplength=self.W - 90).pack(anchor="w", fill="x")
+        if body:
+            tk.Label(tx, text=body, bg=SURFACE, fg=MUTED, font=(FONT, 9), anchor="w", justify="left",
+                     wraplength=self.W - 90).pack(anchor="w", fill="x", pady=(2, 0))
+        x = tk.Label(top, text="✕", bg=SURFACE, fg=SUBTLE, font=(FONT, 9), cursor="hand2")
+        x.pack(side="right", anchor="n")
+        x.bind("<Button-1>", lambda e: self.close())
+        if actions:
+            row = tk.Frame(box, bg=SURFACE)
+            row.pack(fill="x", padx=12, pady=(8, 0))
+            for label, cb, primary in actions:
+                b = tk.Label(row, text=label, bg=col if primary else ELEV, fg=BG if primary else MUTED,
+                             font=(FONT_HEAD if primary else FONT_MED, 9, "bold" if primary else "normal"),
+                             padx=12, pady=5, cursor="hand2")
+                b.pack(side="left", padx=(0, 8))
+                b.bind("<Button-1>", lambda e, f=cb: (self.close(fast=True), f()))
+        self.bar = tk.Canvas(box, height=3, bg=SURFACE, highlightthickness=0, bd=0)
+        self.bar.pack(fill="x", padx=12, pady=(10, 8))
+        self.timeout = timeout
+        self.left = timeout
+        self.paused = False
+        self.alive = True
+        w.update_idletasks()
+        self.h = w.winfo_reqheight()
+        self.screen = screen
+        hover_glow(w, lambda on: setattr(self, "paused", on))
+        Toast.live.append(self)
+        self.place(first=True)
+        w.deiconify()
+        self.slide_in()
+        if timeout:
+            self.last = time.time()
+            self.tick()
+
+    # posição: canto de baixo à direita da janela do app (ou da tela)
+    def anchor(self):
+        root = self.app.root
+        try:
+            shown = root.state() == "normal" and not self.screen
+        except tk.TclError:
+            shown = False
+        if shown:
+            return root.winfo_rootx() + root.winfo_width() - 18, root.winfo_rooty() + root.winfo_height() - 18
+        return root.winfo_screenwidth() - 18, root.winfo_screenheight() - 64
+
+    def target(self):
+        ax, ay = self.anchor()
+        y = ay
+        for t in Toast.live:
+            if t is self:
+                break
+            y -= t.h + 10
+        return ax - self.W, y - self.h
+
+    def place(self, first=False):
+        x, y = self.target()
+        if first:
+            self._x, self._y = x + self.W + 30, y
+        self.win.geometry(f"{self.W}x{self.h}+{int(self._x)}+{int(self._y)}")
+
+    def slide_in(self):
+        x1, y1 = self.target()
+        x0 = self._x
+        try:
+            self.win.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+
+        def frame(k):
+            self._x = x0 + (x1 - x0) * k
+            self._y = y1
+            self.win.geometry(f"+{int(self._x)}+{int(self._y)}")
+            self.win.attributes("-alpha", min(1.0, 0.2 + k))
+        run_anim(self.win, 240, frame)
+
+    def restack(self):
+        for t in Toast.live:
+            if t.alive:
+                x1, y1 = t.target()
+                x0, y0 = t._x, t._y
+
+                def frame(k, t=t, x0=x0, y0=y0, x1=x1, y1=y1):
+                    t._x, t._y = x0 + (x1 - x0) * k, y0 + (y1 - y0) * k
+                    t.win.geometry(f"+{int(t._x)}+{int(t._y)}")
+                run_anim(t.win, 180, frame)
+
+    def tick(self):
+        if not self.alive:
+            return
+        now = time.time()
+        if not self.paused:
+            self.left -= now - self.last
+        self.last = now
+        try:
+            w = self.bar.winfo_width()
+            self.bar.delete("all")
+            frac = max(0.0, self.left / self.timeout)
+            round_rect(self.bar, 0, 0, w, 3, 1, fill=mix(SURFACE, FG, 0.08), outline="")
+            if frac > 0:
+                round_rect(self.bar, 0, 0, max(3, w * frac), 3, 1, fill=self.col, outline="")
+        except tk.TclError:
+            return
+        if self.left <= 0:
+            self.close()
+            return
+        self.win.after(40, self.tick)
+
+    def close(self, fast=False):
+        if not self.alive:
+            return
+        self.alive = False
+        if self in Toast.live:
+            Toast.live.remove(self)
+        x0 = self._x
+
+        def gone():
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            try:
+                self.restack()
+            except Exception:
+                pass
+
+        def frame(k):
+            self._x = x0 + (self.W + 30) * k
+            self.win.geometry(f"+{int(self._x)}+{int(self._y)}")
+            self.win.attributes("-alpha", max(0.0, 1 - k))
+        if fast:
+            gone()
+        else:
+            run_anim(self.win, 200, frame, gone)
 
 
 class BuildEditor:
@@ -14570,6 +15002,7 @@ class App:
         self.notice = (f"Atualizado para a versão {APP_VERSION}. Tudo pronto!" if "--atualizado" in sys.argv
                        else "")
         self.cfg = Config()
+        REDUCE_MOTION[0] = bool(self.cfg.get("reduce_motion"))
         if not self.cfg.get("voice_v2"):
             # uma vez só: quem estava no padrão antigo (Francisca, +8%) passa para a Thalita, mais natural e calma
             if self.cfg.get("voice") in ("pt-BR-FranciscaNeural", "", None):
@@ -14928,8 +15361,10 @@ class App:
         champs = self.champs
         color = MUTED if m["remake"] else GREEN if m["win"] else RED
         result = "Remake" if m["remake"] else "Vitória" if m["win"] else "Derrota"
-        card = tk.Frame(parent, bg=CARD_BG)
+        card = tk.Frame(parent, bg=CARD_BG, highlightthickness=1, highlightbackground=mix(CARD_BG, FG, 0.05))
         card.pack(fill="x", pady=(0, 8))
+        card.after_idle(lambda c_=card: hover_glow(c_, lambda v: c_.winfo_exists() and c_.configure(
+            highlightbackground=accent_now() if v else mix(CARD_BG, FG, 0.05))))
         stripe = tk.Frame(card, bg=color, width=5)
         stripe.pack(side="left", fill="y")
         content = tk.Frame(card, bg=CARD_BG)
@@ -15387,6 +15822,7 @@ class App:
                 tk.Label(cell, text=f"{wr:.1f}%".replace(".", ","), bg=SURFACE, fg=MUTED, font=(FONT_MONO, 7)).pack()
                 for w in (cell, lb):
                     w.bind("<Button-1>", lambda e, c=cid: (self.aram_pick.set(self.champs.name(c)), self.aram_explore()))
+                hover_bg(cell, ELEV)
 
     # ------------------------------------------------------------ cartinhas (aumentos) do ARAM: Caos
     def aug_img(self, aid, size=32):
@@ -15652,6 +16088,9 @@ class App:
                                      if aid in cur else f"Desmarcada: {name}."))
         except Exception:
             pass
+        self.toast(("Cartinha marcada: " if aid in cur else "Cartinha desmarcada: ") + name,
+                   "As próximas sugestões e os combos já levam isso em conta." if aid in cur else "",
+                   "card", 2.6, key="aug")
         self._aug_redraw()
 
     def bind_pick(self, widget, aid, cid):
@@ -16554,8 +16993,15 @@ class App:
         except Exception:
             pass
         self._build_sig = None
-        self.root.after(1500, lambda: self.status.config(text=f"Build recalculada sem {name}. "
-                                                              "Veja a troca embaixo da build."))
+
+        def done_():
+            try:
+                self.status.config(text=f"Build recalculada sem {name}. Veja a troca embaixo da build.")
+            except Exception:
+                pass
+            self.toast("Build recalculada", f"Sem {name}. A troca aparece embaixo da build.", "ok", 3.5,
+                       key="build")
+        self.root.after(1500, done_)
 
     def restore_build(self, cid):
         feed = getattr(getattr(self, "coach_thread", None), "feed", None)
@@ -16580,6 +17026,7 @@ class App:
             finally:
                 m.grab_release()
             return "break"
+        hover_ring(widget)
         for w in [widget] + list(widget.winfo_children()):
             try:
                 w.configure(cursor="hand2")
@@ -17565,7 +18012,9 @@ class App:
                     w.bind("<Enter>", lambda e, k=key: self.nav_hover(k, True))
                     w.bind("<Leave>", lambda e, k=key: self.nav_hover(k, False))
                 self.nav_items[key] = (row, bar, ic, tx, icon)
+                row.bind("<Configure>", lambda e, k=key: self.nav_indicator(k, snap=True), add="+")
         tk.Frame(sb, bg=SIDEBAR, height=8).pack()
+        self.nav_ind = tk.Frame(sb, bg=accent_now(), width=3, height=1)     # barra que corre até a página ativa
         sb = sb_outer
         card = RoundFrame(sb)
         card.pack(side="bottom", fill="x", padx=12, pady=(6, 14))
@@ -17641,6 +18090,113 @@ class App:
             self.pc_status.pack(side="left", padx=6)
             self.sb_card.pack_configure(padx=12)
 
+    def nav_indicator(self, nav_key, snap=False):
+        """A barrinha colorida do menu corre até o item da página ativa."""
+        ind = getattr(self, "nav_ind", None)
+        if ind is None or nav_key not in self.nav_items:
+            return
+        if nav_key != self.GROUP_OF.get(getattr(self, "current_page", ""), getattr(self, "current_page", "")):
+            return
+        row = self.nav_items[nav_key][0]
+        try:
+            ry, rh, rx = row.winfo_y(), row.winfo_height(), row.winfo_x()
+        except tk.TclError:
+            return
+        if rh <= 1:                                   # o menu ainda não foi desenhado
+            self.root.after(60, lambda: self.nav_indicator(nav_key, snap=True))
+            return
+        ind.configure(bg=accent_now())
+        y1, h1 = ry + 9, max(6, rh - 18)
+        cur = getattr(self, "_nav_ind_pos", None)
+        if snap or cur is None or not motion():
+            ind.place(x=rx + 5, y=y1, width=3, height=h1)
+            tk.Misc.lift(ind)
+            self._nav_ind_pos = (y1, h1)
+            return
+        y0, h0 = cur
+        tok = object()
+        self._nav_ind_tok = tok
+
+        def frame(k):
+            if self._nav_ind_tok is not tok:
+                return
+            # estica um pouco no meio do caminho e assenta no lugar
+            stretch = 1 + 0.6 * math.sin(math.pi * k)
+            yy = y0 + (y1 - y0) * k
+            hh = (h0 + (h1 - h0) * k) * stretch
+            ind.place(x=rx + 5, y=yy - (hh - (h0 + (h1 - h0) * k)) / 2, width=3, height=hh)
+            self._nav_ind_pos = (yy, h0 + (h1 - h0) * k)
+        tk.Misc.lift(ind)
+        run_anim(ind, 260, frame)
+
+    def page_transition(self, key):
+        """A página nova aparece aos poucos e desliza alguns pixels para o lugar."""
+        if not motion():
+            return
+        pid = self.page_ids.get(key)
+        if not pid:
+            return
+        old_pid = getattr(self, "_page_pid", None)
+        if old_pid and old_pid != pid:                # troca rápida: a página anterior volta direto ao lugar
+            try:
+                self.tabs.tab(old_pid, padding=(0, 0, 0, 0))
+            except tk.TclError:
+                pass
+        self._page_pid = pid
+        tok = object()
+        self._page_tok = tok
+        dy0 = 16
+
+        def frame(k):
+            if getattr(self, "_page_tok", None) is not tok:
+                return
+            self.tabs.tab(pid, padding=(0, round(dy0 * (1 - k)), 0, 0))
+        run_anim(self.tabs, 230, frame)
+        if not is_windows():                         # a "névoa" que some precisa de transparência de janela
+            return
+        try:
+            self.root.update_idletasks()
+            x, y = self.tabs.winfo_rootx(), self.tabs.winfo_rooty()
+            w, h = self.tabs.winfo_width(), self.tabs.winfo_height()
+            if w < 50 or h < 50:
+                return
+            old = getattr(self, "_fog", None)
+            if old is not None:
+                try:
+                    old.destroy()
+                except tk.TclError:
+                    pass
+            fog = self._fog = tk.Toplevel(self.root)
+            fog.overrideredirect(True)
+            fog.configure(bg=BG)
+            fog.geometry(f"{w}x{h}+{x}+{y}")
+            fog.attributes("-alpha", 0.85)
+            try:
+                if self.root.attributes("-topmost"):
+                    fog.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            fog.bind("<Button-1>", lambda e: fog.destroy())
+
+            def ff(k):
+                fog.attributes("-alpha", 0.85 * (1 - k))
+            run_anim(fog, 230, ff, lambda: fog.destroy())
+        except tk.TclError:
+            pass
+
+    def toast(self, title, body="", kind="info", timeout=4.0, key=None, actions=None, need_focus=True):
+        """Aviso padrão. need_focus=True: só aparece se o app estiver em uso (não pula por cima do jogo)."""
+        try:
+            if need_focus and (self.root.state() != "normal" or self.root.focus_displayof() is None):
+                return None
+        except (tk.TclError, KeyError):
+            return None
+        try:
+            return Toast(self, title, body, kind, timeout, actions, key)
+        except Exception as e:
+            boot_log(f"aviso: {e!r}")
+            return None
+
     def nav_hover(self, key, on):
         if key == self.GROUP_OF.get(self.current_page, self.current_page):
             return
@@ -17650,6 +18206,7 @@ class App:
             w.config(bg=c)
 
     def show_page(self, key):
+        prev_page = getattr(self, "current_page", None)
         self.current_page = key
         self.tabs.select(self.page_ids[key])
         self.render_subtabs(key)
@@ -17659,14 +18216,20 @@ class App:
             c = ELEV if active else SIDEBAR
             for w in (row, ic, tx):
                 w.config(bg=c)
-            bar.config(bg=accent_now() if active else c)
+            bar.config(bg=c)
             img = ICONS.get(icon, 18, accent_now() if active else MUTED)
             if img:
                 ic.config(image=img)
             tx.config(fg=FG if active else MUTED)
         self.page_title.config(text=self.PAGE_TITLES[key])
+        self.nav_indicator(nav_key, snap=prev_page is None)
+        if prev_page != key and prev_page is not None:
+            self.page_transition(key)
         self.blink_live(force=True)
         if key == "painel":
+            if prev_page != "painel":                    # ao entrar no Painel os números contam de novo
+                for d_ in ("_hero_prev", "_stat_prev", "_sess_prev"):
+                    self.__dict__.pop(d_, None)
             self.render_dashboard()
             self.play_dash_intro()
         elif key == "historico" and getattr(self, "_hist_dirty", True):
@@ -17977,6 +18540,7 @@ class App:
     def render_progress(self, animate=False):
         if not getattr(self, "progress_card", None):
             return
+        anim_on = animate and motion()
         p = self.load_progress()
         if not p:
             return
@@ -17989,7 +18553,7 @@ class App:
         falta = p["need"] - p["into"]
         self.lvl_xp.config(text=f"{p['into']:,} / {p['need']:,} XP  ·  faltam {falta:,} para o nível {p['level'] + 1}"
                            .replace(",", "."))
-        if animate and self.dash_visible():
+        if anim_on and self.dash_visible():
             def grow(i=1, steps=24):
                 try:
                     if not self.lvl_ring.winfo_exists():
@@ -18489,6 +19053,8 @@ class App:
             """Animação da altura (começa rápida e freia no fim), ~60 quadros por segundo."""
             tok = object()
             widget._dash_anim = tok
+            if not motion():
+                ms = 16
             steps = max(2, ms // 16)
 
             def step(i):
@@ -18624,6 +19190,13 @@ class App:
             pass
         try:
             self.render_progress(animate=True)            # o anel e a barra de XP se enchem na entrada
+        except Exception:
+            pass
+        try:                                           # calendário e últimas partidas também se desenham
+            reveal(self.cal_canvas, 700, delay=120)
+            fc = getattr(self, "_form_cv", None)
+            if fc is not None and fc.winfo_exists():
+                reveal(fc, 600, delay=200)
         except Exception:
             pass
         self.start_dash_pulse()
@@ -19015,6 +19588,8 @@ class App:
 
     def hero_intro_anim(self):
         """Entrada do topo do Painel: saudação, nome e elo sobem para o lugar, um depois do outro."""
+        if not motion():
+            return
         c = self.hero
         groups = [("hi1", 0.0), ("hi2", 0.07), ("hi3", 0.14)]
         dist = 18
@@ -19098,6 +19673,7 @@ class App:
                      font=(FONT_MED, 8)).pack(anchor="w", pady=(14, 6))
             cv = tk.Canvas(box, width=len(results) * 30, height=30, bg=SURFACE, highlightthickness=0, bd=0)
             cv.pack(anchor="w")
+            self._form_cv = cv
             for i, wv in enumerate(results):
                 col = GREEN if wv else RED
                 x = i * 30 + 2
@@ -19119,6 +19695,7 @@ class App:
     def draw_lp(self, animate=False):
         if not animate and getattr(self, "_lp_anim", None):
             animate = True               # a tela mudou de tamanho no meio da animação: recomeça animando
+        animate = animate and motion()
         if (self.dash or {}).get("mode") in ("aram", "caos"):
             return self.draw_kda_series(animate)
         c = self.lp_canvas
@@ -19201,6 +19778,7 @@ class App:
     def draw_kda_series(self, animate=False):
         if not animate and getattr(self, "_lp_anim", None):
             animate = True               # a tela mudou de tamanho no meio da animação: recomeça animando
+        animate = animate and motion()
         """ARAM / ARAM: Caos: uma barra por partida (KDA), verde = vitória, vermelha = derrota, da mais antiga
         (esquerda) para a mais recente (direita), com a linha da média."""
         c = self.lp_canvas
@@ -20166,6 +20744,15 @@ class App:
         self.render_session()
         if announce and self.cfg.get("endgame_card"):
             self.show_endgame()
+        ach = (rep_.get("progress") or {}).get("new_ach") or []
+        if announce and ach:
+            try:
+                hidden = self.root.state() == "withdrawn"
+            except tk.TclError:
+                hidden = True
+            if not hidden:
+                self.root.after(1200, lambda: self.toast("Conquista desbloqueada!", ", ".join(ach), "trophy", 6.0,
+                                                         key="ach", need_focus=False))
         if announce:
             self.notice = "Relatório da partida pronto em Relatórios."
             try:
@@ -20210,9 +20797,10 @@ class App:
 
     def refresh_nav_tint(self):
         try:
+            if getattr(self, "nav_ind", None) is not None:
+                self.nav_ind.configure(bg=accent_now())
             for k, (row, bar, ic, tx, icon) in self.nav_items.items():
                 if k == self.GROUP_OF.get(self.current_page, self.current_page):
-                    bar.config(bg=accent_now())
                     img = ICONS.get(icon, 18, accent_now())
                     if img:
                         ic.config(image=img)
@@ -20488,6 +21076,7 @@ class App:
                 self.upd_btn.config(fg=MUTED, bg=ELEV, cursor="arrow")
         if ver:
             self.notify_update(ver)
+            self.pulse_update_button()
         if hasattr(self, "upd_badge"):
             if ver and not self.upd_badge.winfo_ismapped():
                 self.upd_badge.config(text=f"⬆  Versão {ver} disponível")
@@ -20598,55 +21187,48 @@ class App:
 
     def update_toast(self, ver):
         old = getattr(self, "_upd_toast", None)
-        try:
-            if old is not None and old.winfo_exists():
-                old.destroy()
-        except tk.TclError:
-            pass
-        w = self._upd_toast = tk.Toplevel(self.root)
-        w.withdraw()
-        w.overrideredirect(True)
-        try:
-            w.attributes("-topmost", True)
-        except tk.TclError:
-            pass
-        box = tk.Frame(w, bg=SURFACE, highlightthickness=2, highlightbackground=GREEN)
-        box.pack(fill="both", expand=True)
-        tk.Label(box, text="ATUALIZAÇÃO DISPONÍVEL", bg=SURFACE, fg=GREEN, font=(FONT_MED, 8, "bold")
-                 ).pack(anchor="w", padx=14, pady=(12, 0))
-        tk.Label(box, text=f"Huginn {ver}", bg=SURFACE, fg=FG, font=(FONT_HEAD, 14, "bold")
-                 ).pack(anchor="w", padx=14)
-        tk.Label(box, text=f"Você está na {APP_VERSION}. Atualize para continuar com tudo em dia.", bg=SURFACE,
-                 fg=MUTED, font=(FONT, 9), wraplength=330, justify="left").pack(anchor="w", padx=14, pady=(2, 0))
-        for n in (UPDATE_NOTES.get(ver) or [])[:3]:
-            tk.Label(box, text="• " + n, bg=SURFACE, fg=FG, font=(FONT, 9), wraplength=330, justify="left"
-                     ).pack(anchor="w", padx=14, pady=(3, 0))
-        row = tk.Frame(box, bg=SURFACE)
-        row.pack(fill="x", padx=14, pady=12)
-        go = tk.Label(row, text="ATUALIZAR AGORA", bg=GREEN, fg=BG, font=(FONT_HEAD, 10, "bold"), padx=14, pady=6,
-                      cursor="hand2")
-        go.pack(side="left")
-        later = tk.Label(row, text="Depois", bg=ELEV, fg=MUTED, font=(FONT_MED, 9), padx=12, pady=6, cursor="hand2")
-        later.pack(side="left", padx=8)
+        if old is not None:
+            old.close(fast=True)
 
-        def do_go(e=None):
-            w.destroy()
+        def do_go():
             self.do_update(confirm=False)
 
-        def do_later(e=None):
-            w.destroy()
+        def do_later():
             self._upd_wait = (ver, time.time() + 2 * 3600)      # lembra de novo em 2 horas
             try:
                 self.status.config(text=f"Ok: lembro da versão {ver} daqui a 2 horas (ou use Ajustes → Atualizar agora).")
             except Exception:
                 pass
-        go.bind("<Button-1>", do_go)
-        later.bind("<Button-1>", do_later)
-        w.update_idletasks()
-        ww, wh = max(380, w.winfo_reqwidth()), w.winfo_reqheight()
-        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-        w.geometry(f"{ww}x{wh}+{sw - ww - 24}+{sh - wh - 72}")
-        w.deiconify()
+        notes = "\n".join("• " + n for n in (UPDATE_NOTES.get(ver) or [])[:3])
+        body = f"Você está na {APP_VERSION}. Atualize para continuar com tudo em dia." + ("\n" + notes if notes else "")
+        self._upd_toast = Toast(self, f"Atualização disponível · Huginn {ver}", body, "update", timeout=0,
+                                actions=[("ATUALIZAR AGORA", do_go, True), ("Depois", do_later, False)],
+                                key="update")
+        self.pulse_update_button()
+
+    def pulse_update_button(self):
+        """O botão "ATUALIZAR AGORA" dos Ajustes (e o aviso do menu) pulsam devagar enquanto há versão nova."""
+        if getattr(self, "_upd_pulse", False):
+            return
+        self._upd_pulse = True
+        t0 = time.time()
+
+        def tick():
+            if not getattr(self, "update_found", None):
+                self._upd_pulse = False
+                return
+            k = (math.sin((time.time() - t0) * 3.0) + 1) / 2 if motion() else 1.0
+            try:
+                b = getattr(self, "upd_btn", None)
+                if b is not None and b.winfo_viewable():
+                    b.config(bg=mix(mix(SURFACE, GREEN, 0.55), GREEN, k), fg=BG)
+                ub = getattr(self, "upd_badge", None)
+                if ub is not None and ub.winfo_viewable():
+                    ub.config(bg=mix(SIDEBAR, GREEN, 0.12 + 0.18 * k))
+            except tk.TclError:
+                pass
+            self.root.after(60, tick)
+        tick()
 
     def do_update(self, confirm=True):
         if not getattr(self, "update_found", None):
@@ -20914,6 +21496,17 @@ class App:
         ToggleSwitch(trow2, self.var_tint, command=on_tint, width=44, height=24).pack(side="left")
         tk.Label(trow2, text="Cor do campeão: na seleção e durante a partida, bordas e destaques ganham a cor da "
                              "arte do seu campeão (o dourado continua como base). Vale na hora.",
+                 bg=SURFACE, fg=FG, font=(FONT, 9), wraplength=820, justify="left").pack(side="left", padx=10)
+        trow3 = tk.Frame(b1, bg=SURFACE)
+        trow3.pack(anchor="w", fill="x", pady=(10, 0))
+        self.var_motion = tk.BooleanVar(value=bool(cfg.get("reduce_motion")))
+
+        def on_motion():
+            cfg.set("reduce_motion", self.var_motion.get())
+            REDUCE_MOTION[0] = bool(self.var_motion.get())
+        ToggleSwitch(trow3, self.var_motion, command=on_motion, width=44, height=24).pack(side="left")
+        tk.Label(trow3, text="Reduzir animações: troca de página, números contando, cartas virando e avisos deslizando "
+                             "ficam instantâneos. Bom para PC mais fraco. Vale na hora.",
                  bg=SURFACE, fg=FG, font=(FONT, 9), wraplength=820, justify="left").pack(side="left", padx=10)
         tk.Label(b1, text=f"Fontes em uso: {FONT} (texto), {FONT_HEAD} (títulos), {FONT_MONO} (números).",
                  bg=SURFACE, fg=MUTED, font=(FONT, 9)).pack(anchor="w", pady=(12, 0))
@@ -21708,6 +22301,7 @@ class App:
         ch = 272
         cv = tk.Canvas(t, width=W, height=ch, bg=BG, highlightthickness=0, bd=0)
         rows = list(team)[:5]
+        hov = []
         for i in range(n):
             x0 = i * (cw + gap)
             r = rows[i] if i < len(rows) else None
@@ -21721,7 +22315,8 @@ class App:
                 cv.create_text(x0 + cw / 2, ch * 0.34, text="?", fill=mix(SURFACE, FG, 0.25),
                                font=(FONT_HEAD, 40, "bold"))
             edge = accent_now() if me else mix(BORDER, FG, 0.08)
-            round_rect(cv, x0 + 1, 1, x0 + cw - 1, ch - 1, 14, fill="", outline=edge, width=2 if me else 1)
+            oid = round_rect(cv, x0 + 1, 1, x0 + cw - 1, ch - 1, 14, fill="", outline=edge, width=2 if me else 1)
+            hov.append((x0, 0, x0 + cw, ch, oid, edge, 2 if me else 1))
             # topo: rota e "VOCÊ"/"ESCOLHENDO"
             xx = x0 + 10
 
@@ -21774,6 +22369,7 @@ class App:
             for text, col in lines[:2]:
                 it = cv.create_text(x0 + 10, yy, anchor="nw", text=text, fill=col, width=tw, font=(FONT, 8))
                 yy = cv.bbox(it)[3] + 2
+        canvas_card_hover(cv, hov)
         t.window_create("end", window=cv)
         t.add("\n")
 
@@ -21824,13 +22420,15 @@ class App:
             cv = tk.Canvas(grid, width=cols * (cw + gap) - gap, height=nrows * (chh + gap) - gap, bg=SURFACE,
                            highlightthickness=0, bd=0)
             cv.pack(anchor="w")
+            hov = []
             for n, o in enumerate(shown):
                 is_best = o.get("best")
                 x0, y0 = (n % cols) * (cw + gap), (n // cols) * (chh + gap)
                 self._portrait_slot(cv, x0, y0, cw, chh, o["cid"], 0, SURFACE)
                 edge = VIBRANT_GOLD if is_best else (accent_now() if o["mine"] else mix(BORDER, FG, 0.08))
-                round_rect(cv, x0 + 1, y0 + 1, x0 + cw - 1, y0 + chh - 1, 14, fill="", outline=edge,
-                           width=2 if (is_best or o["mine"]) else 1)
+                oid = round_rect(cv, x0 + 1, y0 + 1, x0 + cw - 1, y0 + chh - 1, 14, fill="", outline=edge,
+                                 width=2 if (is_best or o["mine"]) else 1)
+                hov.append((x0, y0, x0 + cw, y0 + chh, oid, edge, 2 if (is_best or o["mine"]) else 1))
                 tag = "MELHOR" if is_best else ("SEU" if o["mine"] else f"{n + 1}º")
                 tcol = VIBRANT_GOLD if is_best else (accent_now() if o["mine"] else mix(BG, SURFACE, 0.5))
                 tt = cv.create_text(x0 + 16, y0 + 10, anchor="nw", text=tag, fill=BG if (is_best or o["mine"]) else FG,
@@ -21873,6 +22471,7 @@ class App:
                 round_rect(cv, bx0, by_, bx1, by_ + 5, 2, fill=mix(SURFACE, FG, 0.12), outline="")
                 round_rect(cv, bx0, by_, bx0 + max(6, (bx1 - bx0) * (0.15 + 0.85 * frac)), by_ + 5, 2,
                            fill=GREEN if is_best else (ACCENT if o["score"] >= 0 else RED), outline="")
+            canvas_card_hover(cv, hov)
             if aug_ids:
                 self.fetch_aug_icons(aug_ids, then=self._aug_redraw)
                 tk.Label(box, text="Ícone pequeno = melhor cartinha prismática de cada campeão e quanto ela soma à "

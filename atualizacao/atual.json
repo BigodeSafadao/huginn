@@ -1,12 +1,12 @@
 {
- "versao": "4.13.0",
+ "versao": "4.14.0",
  "arquivo": "lol_pre_partida.py",
- "sha256": "f005484356c6c96b263ba2f3ee2982934b769935002a1349e6e58bc08cbaf18a",
- "tamanho": 1348421,
+ "sha256": "f39d572b0ffec9ac4c9db2f656f9ebc475fa4379f2703d959bfa398f47cc4d15",
+ "tamanho": 1371055,
  "novidades": [
-  "Cartinhas viraram cartas: moldura de metal da raridade, brilho de arco-íris na prismática e a carta vira quando você marca que pegou.",
-  "Cartão da partida para compartilhar: no fim da partida (e no Histórico), salve a imagem ou copie para colar no WhatsApp/Discord.",
-  "Cor do campeão: na seleção e na partida, bordas e destaques ganham a cor da arte da sua skin (dá para desligar em Ajustes).",
-  "Seleção com cara do cliente do LoL: cartão de cada aliado com a arte, elo e fase; banco do ARAM em cartas."
+  "Troca de página com transição e a barra do menu correndo até a página aberta.",
+  "Números do Painel contam ao entrar; calendário e últimas partidas se desenham.",
+  "Avisos novos que deslizam do canto (cartinha marcada, build recalculada, conquista, atualização).",
+  "Cartões acendem ao passar o mouse; XP conta no fim da partida; opção Reduzir animações nos Ajustes."
  ]
 }
