@@ -2882,7 +2882,8 @@ class Worker(threading.Thread):
                 "is_me": is_me, "pos": pos, "pos_pt": POS_PT.get(pos, "—"), "champ": cid,
                 "champ_name": self.champs.name(cid) + (" (escolhendo)" if hover and cid else ""),
                 "hidden": hidden, "name": "", "rank": "", "solo_wr": "", "recent": "", "on_champ": "",
-                "top": "", "flag": "", "profile": "",
+                "top": "", "flag": "", "profile": "", "hover": hover,
+                "skin": int(m.get("selectedSkinId") or 0) % 1000 if cid else 0,
             }
             if is_me:
                 my_cid, my_pos = cid, pos
@@ -2907,6 +2908,8 @@ class Worker(threading.Thread):
                 games = p.get(hist) or []
                 st = summarize(games)
                 row["rank"] = p["rank"]["text"]
+                row["tier"] = p["rank"].get("tier")
+                row["wr"], row["n"] = (st["wr"] if st["n"] else None), st["n"]
                 row["solo_wr"] = f"{p['rank']['wr']}% ({p['rank']['wins']}V/{p['rank']['losses']}D)" \
                     if p["rank"]["wr"] is not None else "—"
                 row["recent"] = ("carregando…" if row["loading"] else
@@ -6250,6 +6253,7 @@ def post_game_report(db, champs, gid):
             "skin": my_skin, "skin_src": "partida" if my_skin is not None else None,
             "queue_id": q, "role": role, "lp_delta": r["lp_delta"],
             "items": [int(st.get(f"item{i}") or 0) for i in range(6) if st.get(f"item{i}")],
+            "augments": [int(st.get(f"playerAugment{k}") or 0) for k in range(1, 7) if st.get(f"playerAugment{k}")],
             "facts": {"deaths_before_obj": before, "early_deaths": early, "ctrl_wards":
                       st.get("visionWardsBoughtInGame", 0), "unspent": unspent, "tshare": round(tshare),
                       "death_share": round(death_share), "damage": st["totalDamageDealtToChampions"],
@@ -7834,6 +7838,7 @@ DEFAULT_CONFIG = {
     "coach_ranked_only": False,       # coach de voz só em ranqueadas (Solo/Duo e Flex)
     "auto_page": True,
     "dash_collapsed": {},             # blocos do Painel minimizados (bloco -> True)
+    "champ_tint": True,               # bordas e destaques com a cor do campeão da partida
     "resume_page": "",                # página para voltar depois de uma atualização
     "update_online": True,            # procura versão nova no GitHub ao abrir o app
     "update_checked": 0,                # abre a tela certa sozinho (seleção, build, painel)
@@ -10505,17 +10510,24 @@ class RoundFrame(tk.Frame):
         tk.Misc.lower(self._cv)
         self._last = None
         self.bind("<Configure>", self._redraw, add="+")
+        try:
+            _ROUND_FRAMES.add(self)
+        except Exception:
+            pass
 
     def _redraw(self, e=None):
         w, h = self.winfo_width(), self.winfo_height()
-        sig = (w, h, self._fill, self._outline)
+        outline = self._outline
+        if TINT and outline == BORDER:                 # borda padrão ganha um toque da cor do campeão
+            outline = mix(BORDER, TINT, 0.45)
+        sig = (w, h, self._fill, outline)
         if w < 4 or h < 4 or sig == self._last:
             return
         self._last = sig
         cv = self._cv
         cv.delete("all")
         r = min(self._r, w // 2, h // 2)
-        round_rect(cv, 0, 0, w - 1, h - 1, r, fill=self._fill, outline=self._outline or self._fill)
+        round_rect(cv, 0, 0, w - 1, h - 1, r, fill=self._fill, outline=outline or self._fill)
 
     def configure(self, cnf=None, **kw):
         if cnf:
@@ -10544,6 +10556,694 @@ class RoundFrame(tk.Frame):
 
     def __getitem__(self, key):
         return self.cget(key)
+
+
+# ----------------------------------------------------------------------------
+# 4.13 — IMPACTO VISUAL: cartinhas como cartas, cor do campeão, cartões da seleção
+# Tudo desenhado com o Pillow (o Tkinter não tem degradê, brilho nem transparência de verdade).
+# ----------------------------------------------------------------------------
+import weakref
+
+TINT = None                       # cor tirada da arte do campeão atual (None = só o dourado do app)
+_ROUND_FRAMES = weakref.WeakSet()
+
+# metal de cada raridade: claro → base → escuro (borda com brilho em diagonal)
+RARITY_METAL = {
+    "Prata": ("#F1F5F9", "#C0C7D1", "#5E6672"),
+    "Ouro": ("#FFF3C4", "#F5C542", "#9A6B12"),
+    "Prismático": ("#F5D0FE", "#C084FC", "#4F46E5"),
+}
+PRISM_STOPS = ("#F0ABFC", "#C084FC", "#818CF8", "#67E8F9", "#FDE68A", "#F0ABFC")
+
+
+def rarity_of_color(col):
+    for k, v in AUG_RARITY_COLOR.items():
+        if v.lower() == (col or "").lower():
+            return k
+    return "Prata"
+
+
+def tint_mix(base, t=0.3):
+    """Mistura a cor do campeão (se houver) numa cor do app."""
+    return mix(base, TINT, t) if TINT else base
+
+
+def accent_now():
+    """Cor de destaque "viva": a do campeão quando ligada, senão o dourado."""
+    return TINT or ACCENT
+
+
+def readable_tint(rgb):
+    """Ajusta uma cor tirada da arte para ficar legível no fundo escuro (nem apagada, nem estourada)."""
+    import colorsys
+    r, g, b = [v / 255 for v in rgb]
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    s = min(0.78, max(0.45, s))
+    v = min(0.95, max(0.78, v))
+    if THEME == "Claro":
+        v = min(v, 0.62)
+    r, g, b = colorsys.hsv_to_rgb(h, s, v)
+    return "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+
+
+_TINT_CACHE = {}
+
+
+def champ_color(path):
+    """Cor principal da arte (splash): a tonalidade mais forte e frequente, ignorando cinzas e sombras."""
+    if not (HAVE_PIL and path):
+        return None
+    if path in _TINT_CACHE:
+        return _TINT_CACHE[path]
+    import colorsys
+    try:
+        im = Image.open(path).convert("RGB")
+        im.thumbnail((96, 96))
+        buckets = {}
+        iw, ih = im.size
+        raw = im.tobytes()
+        for i in range(0, len(raw), 3):
+            r, g, b = raw[i], raw[i + 1], raw[i + 2]
+            h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            if s < 0.30 or v < 0.30:
+                continue
+            k = int(h * 24) % 24
+            px = i // 3
+            x, y = (px % iw) / iw, (px // iw) / ih
+            # o campeão costuma ficar no meio da arte: o centro pesa mais que o cenário
+            w = s * s * v * v * math.exp(-(((x - 0.55) / 0.22) ** 2 + ((y - 0.45) / 0.30) ** 2))
+            e = buckets.setdefault(k, [0.0, 0.0, 0.0, 0.0])
+            e[0] += w
+            e[1] += r * w
+            e[2] += g * w
+            e[3] += b * w
+        if not buckets:
+            out = None
+        else:
+            # junta cada faixa com as vizinhas (evita escolher uma lasca de cor)
+            def score(k):
+                return sum(buckets.get((k + d) % 24, [0])[0] for d in (-1, 0, 1))
+            best = max(buckets, key=score)
+            tot = [0.0, 0.0, 0.0, 0.0]
+            for d in (-1, 0, 1):
+                e = buckets.get((best + d) % 24)
+                if e:
+                    for i in range(4):
+                        tot[i] += e[i]
+            out = readable_tint((tot[1] / tot[0], tot[2] / tot[0], tot[3] / tot[0]))
+    except Exception:
+        out = None
+    _TINT_CACHE[path] = out
+    return out
+
+
+def set_tint(color):
+    """Liga/desliga a cor do campeão e redesenha as bordas dos cartões que estão na tela."""
+    global TINT
+    if color == TINT:
+        return False
+    TINT = color
+    for rf in list(_ROUND_FRAMES):
+        try:
+            if rf.winfo_exists():
+                rf._last = None
+                rf._redraw()
+        except Exception:
+            pass
+    return True
+
+
+def _lerp_rgb(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def gradient_strip(stops, n):
+    """Lista de n cores passando pelas paradas (hex)."""
+    pts = [hex_rgb(s) for s in stops]
+    out = []
+    for i in range(n):
+        f = i / max(1, n - 1) * (len(pts) - 1)
+        k = min(len(pts) - 2, int(f))
+        out.append(_lerp_rgb(pts[k], pts[k + 1], f - k))
+    return out
+
+
+def _diag_index(size):
+    """Imagem L com valor 0 no canto de cima à esquerda e 255 no canto de baixo à direita."""
+    from PIL import ImageChops
+    w, h = size
+    gx = Image.linear_gradient("L").rotate(90).resize((w, h))        # cresce para a direita
+    gy = Image.linear_gradient("L").resize((w, h))                    # cresce para baixo
+    return ImageChops.add(gx.point(lambda v: v // 2), gy.point(lambda v: v // 2))
+
+
+def diag_gradient(size, stops):
+    """Imagem RGB com degradê na diagonal (canto de cima à esquerda → canto de baixo à direita)."""
+    idx = _diag_index(size)
+    p = Image.frombytes("P", idx.size, idx.tobytes())
+    flat = []
+    for c in gradient_strip(stops, 256):
+        flat += list(c)
+    p.putpalette(flat)
+    return p.convert("RGB")
+
+
+def horiz_gradient(size, stops):
+    w, h = size
+    cols = gradient_strip(stops, max(2, w))
+    line = Image.new("RGB", (len(cols), 1))
+    line.putdata(cols)
+    return line.resize((w, h))
+
+
+def rounded_mask(size, radius, inset=0):
+    w, h = size
+    m = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(m).rounded_rectangle((inset, inset, w - 1 - inset, h - 1 - inset),
+                                        max(1, radius - inset), fill=255)
+    return m
+
+
+_CARD_CACHE = collections.OrderedDict()
+
+
+def _cache_put(key, val, limit=90):
+    _CARD_CACHE[key] = val
+    _CARD_CACHE.move_to_end(key)
+    while len(_CARD_CACHE) > limit:
+        _CARD_CACHE.popitem(last=False)
+
+
+def card_face_pil(w, h, rarity, bg, strong=False, radius=14):
+    """Frente da carta: fundo em degradê da raridade, brilho no canto, borda de metal (prismática: arco-íris)."""
+    from PIL import ImageChops
+    S = 2
+    W, H, R = w * S, h * S, radius * S
+    light, base, dark = RARITY_METAL.get(rarity, RARITY_METAL["Prata"])
+    top = hex_rgb(mix(bg, base, 0.24 if strong else 0.15))
+    bot = hex_rgb(mix(bg, base, 0.05 if strong else 0.03))
+    grad = Image.linear_gradient("L").resize((W, H))
+    body = Image.composite(Image.new("RGB", (W, H), bot), Image.new("RGB", (W, H), top), grad)
+    if rarity != "Prata":                       # prata é fosca; ouro e prismática ganham um reflexo no canto
+        glow = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(glow).ellipse((-W * 0.25, -H * 1.1, W * 0.65, H * 0.55), fill=255)
+        glow = glow.filter(ImageFilter.GaussianBlur(max(6, H * 0.22)))
+        glow = glow.point(lambda v: int(v * (0.30 if strong else 0.20)))
+        body = Image.composite(Image.new("RGB", (W, H), hex_rgb(mix(base, "#FFFFFF", 0.35))), body, glow)
+    bw = (3 if strong else 2) * S
+    if rarity == "Prismático":
+        metal = diag_gradient((W, H), PRISM_STOPS)
+    else:
+        metal = diag_gradient((W, H), (light, base, dark))
+    outer = rounded_mask((W, H), R)
+    inner = rounded_mask((W, H), R, bw)
+    ring = ImageChops.subtract(outer, inner)
+    face = Image.composite(metal, body, ring)
+    # fio de luz por dentro da borda (dá relevo)
+    hair = ImageChops.subtract(inner, rounded_mask((W, H), R, bw + S))
+    face = Image.composite(Image.new("RGB", (W, H), hex_rgb(mix(base, "#FFFFFF", 0.55))), face,
+                           hair.point(lambda v: int(v * 0.22)))
+    out = Image.new("RGB", (W, H), hex_rgb(bg))
+    out.paste(face, (0, 0), outer)
+    return out.resize((w, h), Image.LANCZOS)
+
+
+def card_back_pil(w, h, rarity, bg, good=True, radius=14):
+    """Verso da carta (aparece quando ela vira ao ser marcada): metal cheio e um selo com ✓."""
+    S = 2
+    W, H, R = w * S, h * S, radius * S
+    light, base, dark = RARITY_METAL.get(rarity, RARITY_METAL["Prata"])
+    stops = PRISM_STOPS if rarity == "Prismático" else (mix(base, "#000000", 0.15), dark, mix(dark, "#000000", 0.4))
+    face = diag_gradient((W, H), stops)
+    d = ImageDraw.Draw(face)
+    cx, cy, r = W / 2, H / 2, min(W, H) * 0.26
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=hex_rgb(mix(bg, "#000000", 0.3)),
+              outline=hex_rgb(light), width=max(2, S * 2))
+    col = hex_rgb(GREEN if good else "#E5E7EB")
+    if good:
+        d.line([(cx - r * 0.45, cy + r * 0.02), (cx - r * 0.1, cy + r * 0.38), (cx + r * 0.5, cy - r * 0.35)],
+               fill=col, width=max(3, int(r * 0.2)), joint="curve")
+    else:
+        k = r * 0.38
+        d.line([(cx - k, cy - k), (cx + k, cy + k)], fill=col, width=max(3, int(r * 0.18)))
+        d.line([(cx - k, cy + k), (cx + k, cy - k)], fill=col, width=max(3, int(r * 0.18)))
+    out = Image.new("RGB", (W, H), hex_rgb(bg))
+    out.paste(face, (0, 0), rounded_mask((W, H), R))
+    return out.resize((w, h), Image.LANCZOS)
+
+
+def shine_frames(face, rarity, radius=14, n=18):
+    """Quadros do reflexo de arco-íris que atravessa a carta prismática."""
+    from PIL import ImageChops
+    w, h = face.size
+    outer = rounded_mask((w, h), radius)
+    bw = 3
+    ring = ImageChops.subtract(outer, rounded_mask((w, h), radius, bw))
+    weight = ImageChops.add(outer.point(lambda v: int(v * 0.17)), ring.point(lambda v: int(v * 0.55)))
+    diag = _diag_index((w, h))
+    color = horiz_gradient((w, h), [mix(c, "#FFFFFF", 0.45) for c in PRISM_STOPS])
+    frames = []
+    band = 0.16
+    for k in range(n):
+        p = -band + (1 + 2 * band) * k / max(1, n - 1)
+        lut = [int(255 * max(0.0, 1 - abs(v / 255 - p) / band) ** 1.6) for v in range(256)]
+        a = ImageChops.multiply(diag.point(lut), weight)
+        frames.append(Image.composite(color, face, a))
+    return frames
+
+
+def aug_badge_pil(icon_path, size, rarity, ring=2):
+    """Ícone da cartinha dentro de uma moldura de metal da raridade (com sombra), fundo transparente."""
+    from PIL import ImageChops
+    S = 2
+    pad = 3
+    tot = (size + pad * 2) * S
+    R = int(size * 0.24) * S
+    out = Image.new("RGBA", (tot, tot), (0, 0, 0, 0))
+    sh = Image.new("L", (tot, tot), 0)
+    ImageDraw.Draw(sh).rounded_rectangle((pad * S, pad * S + S * 2, tot - pad * S, tot - pad * S + S * 2), R, fill=150)
+    sh = sh.filter(ImageFilter.GaussianBlur(S * 2))
+    out.paste(Image.new("RGBA", (tot, tot), (0, 0, 0, 255)), (0, 0), sh)
+    box = (pad * S, pad * S, tot - pad * S, tot - pad * S)
+    bs = box[2] - box[0]
+    light, base, dark = RARITY_METAL.get(rarity, RARITY_METAL["Prata"])
+    metal = diag_gradient((bs, bs), PRISM_STOPS if rarity == "Prismático" else (light, base, dark)).convert("RGBA")
+    m_out = rounded_mask((bs, bs), R)
+    out.paste(metal, box[:2], m_out)
+    ins = ring * S
+    m_in = rounded_mask((bs, bs), R, ins)
+    well = Image.new("RGBA", (bs, bs), hex_rgb("#0B0E14") + (255,))
+    if icon_path:
+        try:
+            ic = Image.open(icon_path).convert("RGBA").resize((bs - ins * 2, bs - ins * 2), Image.LANCZOS)
+            well.paste(ic, (ins, ins), ic)
+        except Exception:
+            icon_path = None
+    if not icon_path:                              # sem ícone ainda: um losango da raridade
+        d = ImageDraw.Draw(well)
+        c, r = bs / 2, bs / 4.5
+        d.polygon([(c, c - r), (c + r, c), (c, c + r), (c - r, c)], fill=hex_rgb(base))
+    out.paste(well, box[:2], m_in)
+    # brilho de vidro na metade de cima
+    gl = Image.linear_gradient("L").resize((bs, bs)).point(lambda v: int(max(0, 70 - v * 0.9)))
+    gl = ImageChops.multiply(gl, m_in)
+    out.paste(Image.new("RGBA", (bs, bs), (255, 255, 255, 255)), box[:2], gl)
+    return out.resize((tot // S, tot // S), Image.LANCZOS)
+
+
+class _Shine:
+    """Relógio único que anima o reflexo de todas as cartas prismáticas visíveis."""
+    cards = weakref.WeakSet()
+    running = False
+    PERIOD, SWEEP = 4.2, 1.5
+
+    @classmethod
+    def add(cls, card):
+        cls.cards.add(card)
+        if not cls.running:
+            cls.running = True
+            try:
+                root = card._root()                     # a janela principal: não some junto com a carta
+                root.after(80, cls.tick, root)
+            except tk.TclError:
+                cls.running = False
+
+    @classmethod
+    def tick(cls, root):
+        alive = 0
+        now = time.time()
+        for c in list(cls.cards):
+            try:
+                if not c.winfo_exists():
+                    cls.cards.discard(c)
+                    continue
+                alive += 1
+                if c.winfo_viewable():
+                    c.shine_step(now)
+            except Exception:
+                cls.cards.discard(c)
+        if not alive:
+            cls.running = False
+            return
+        try:
+            root.after(70, cls.tick, root)
+        except tk.TclError:
+            cls.running = False
+
+
+class AugCard(tk.Canvas):
+    """Uma cartinha desenhada como carta: moldura de metal da raridade, ícone num encaixe, nome e números.
+    layout="row": deitada (planos e build); layout="tall": em pé (catálogo).
+    Clicar vira a carta (animação) e então chama on_pick()."""
+
+    def __init__(self, app, parent, x, rank=0, bg=SURFACE, width=280, layout="row", on_pick=None,
+                 min_h=0, extra=None, flip_good=None, small=False):
+        super().__init__(parent, width=width, height=60, bg=bg, highlightthickness=0, bd=0)
+        self.app, self.x, self.rank, self.bgc = app, x, rank, bg
+        self.layout, self.on_pick, self.min_h, self.extra = layout, on_pick, min_h, extra or {}
+        self.small = small
+        self.flip_good = flip_good
+        self.aid = int(x.get("id") or 0)
+        self.rarity = x.get("rarity") or "Prata"
+        self.col = AUG_RARITY_COLOR.get(self.rarity, MUTED)
+        self.w = int(width)
+        self.h = 60
+        self.frames = None
+        self.face_item = None
+        self.phase = random.random() * _Shine.PERIOD
+        self.busy = False
+        self.draw()
+        if on_pick:
+            self.configure(cursor="hand2")
+            self.bind("<Button-1>", self.clicked)
+        self.bind("<Configure>", self._resized)
+        if self.rarity == "Prismático" and HAVE_PIL:
+            _Shine.add(self)
+
+    # ---------- desenho ----------
+    def _resized(self, e):
+        if abs(e.width - self.w) > 3 and e.width > 60 and not self.busy:
+            self.w = e.width
+            self.draw()
+
+    def chip(self, x, y, text, fg, fill, font=None):
+        font = font or (FONT_MED, 8 if not self.small else 7, "bold")
+        t = self.create_text(x + 6, y, anchor="nw", text=text, fill=fg, font=font)
+        x0, y0, x1, y1 = self.bbox(t)
+        r = round_rect(self, x0 - 6, y0 - 1, x1 + 6, y1 + 1, 7, fill=fill, outline="")
+        self.tag_raise(t)
+        return x1 + 10, y1
+
+    def draw(self):
+        self.delete("all")
+        self.frames = None
+        x, w = self.x, self.w
+        first = self.rank == 1
+        strong = first or self.extra.get("strong")
+        pad = 9 if self.small else 11
+        tall = self.layout == "tall"
+        isz = (64 if tall else (46 if first else 38)) if not self.small else (34 if first else 28)
+        body_col = mix(self.bgc, self.col, 0.12)
+        # encaixe + ícone (a imagem tem a moldura de metal)
+        badge = self.app.aug_badge(self.aid, isz, self.rarity)
+        bsz = isz + 6
+        if tall:
+            ix, iy = (w - bsz) // 2, pad + 4
+        else:
+            ix, iy = pad - 2, pad - 2
+        if badge:
+            self.create_image(ix, iy, anchor="nw", image=badge)
+        else:
+            round_rect(self, ix + 3, iy + 3, ix + bsz - 3, iy + bsz - 3, 8, fill=mix(self.bgc, self.col, 0.3),
+                       outline=self.col, width=2)
+        if self.rank:                                 # posição: selo redondo no canto do encaixe
+            rr = 9 if not self.small else 8
+            cx, cy = ix + 4, iy + 4
+            self.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=self.col if first else mix(self.bgc, "#000000", 0.4),
+                             outline=mix(self.col, "#FFFFFF", 0.3) if first else self.col, width=1)
+            self.create_text(cx, cy, text=str(self.rank), fill="#0B0E14" if first else "#F8FAFC",
+                             font=(FONT_HEAD, 8 if not self.small else 7, "bold"))
+        if tall:
+            y = iy + bsz + 8
+            tx, tw, anchor, just = w / 2, w - pad * 2, "n", "center"
+        else:
+            tx = ix + bsz + 8
+            tw = max(60, w - tx - pad)
+            y = pad - 3
+            anchor, just = "nw", "left"
+        fsz = (11 if first and not tall else 10) if not self.small else (9 if first else 8)
+        if first and not tall:
+            t = self.create_text(tx, y, anchor=anchor, text="PEGUE PRIMEIRO", fill=self.col,
+                                 font=(FONT_MED, 7 if not self.small else 6, "bold"))
+            y = self.bbox(t)[3] + 1
+        t = self.create_text(tx, y, anchor=anchor, width=tw, justify=just, text=x.get("name", "?"), fill=FG,
+                             font=(FONT_MED, fsz, "bold"))
+        y = self.bbox(t)[3] + (5 if not self.small else 3)
+        if tall:
+            sub = self.extra.get("sub")
+            if sub:
+                t = self.create_text(tx, y, anchor="n", width=tw, justify="center", text=sub,
+                                     fill=self.col, font=(FONT, 8))
+                y = self.bbox(t)[3] + 4
+            desc = self.extra.get("desc")
+            if desc:
+                t = self.create_text(tx, y, anchor="n", width=tw, justify="center", text=desc,
+                                     fill=mix(FG, self.bgc, 0.18), font=(FONT, 8))
+                y = self.bbox(t)[3] + 6
+            info = self.extra.get("info")
+            if info:
+                t = self.create_text(tx, y, anchor="n", width=tw, justify="center", text=info, fill=MUTED,
+                                     font=(FONT, 8))
+                y = self.bbox(t)[3] + 6
+            tags = self.extra.get("tags") or []
+            if tags:                                   # selos "PEGUEI" / "top 1": centralizados
+                ids = []
+                cx = 0
+                for text, fg in tags:
+                    ids.append((text, fg))
+                total = sum(len(s) * 6 + 20 for s, _ in ids)
+                cx = max(pad, (w - total) / 2)
+                yy = y
+                for text, fg in ids:
+                    cx, y2 = self.chip(cx, yy, text, fg, mix(body_col, fg, 0.22))
+                y = y2 + 6
+        else:
+            cx = tx
+            line_y = y
+            if "wr" in x:
+                d = x.get("delta", 0)
+                good = GREEN if d >= 2 else ORANGE if d >= 0 else RED
+                cx, yb = self.chip(cx, line_y, f"{x['wr']:.1f}%".replace(".", ","), good, mix(body_col, good, 0.22))
+                cx, yb = self.chip(cx, line_y, f"{'+' if d >= 0 else ''}{d:.1f}".replace(".", ","), good,
+                                   mix(body_col, good, 0.11))
+                y = yb + 2
+            narrow = tw < (190 if not self.small else 170)
+            if narrow and "wr" in x:
+                cx, line_y = tx, y + 2
+            games = f"{x.get('games', 0)} jogos" if "games" in x else ""
+            if games:
+                t = self.create_text(cx + 2, line_y + 1, anchor="nw", text=games, fill=SUBTLE,
+                                     font=(FONT, 8 if not self.small else 7))
+                bx = self.bbox(t)
+                cx = bx[2] + 6
+                full = {"alta": 3, "média": 2}.get(x.get("conf"), 1)
+                for k in range(3):                     # confiança: 3 bolinhas desenhadas
+                    xx = cx + k * 8
+                    self.create_oval(xx, bx[1] + 4, xx + 5, bx[1] + 9, outline=SUBTLE,
+                                     fill=SUBTLE if k < full else body_col)
+                y = max(y, bx[3] + 3)
+            if x.get("with"):
+                ok = x.get("syn", 0) >= 0
+                txt = x.get("why") or (f"combina com {x['with']} (já pega)" if ok else f"não combina com {x['with']}")
+                t = self.create_text(tx, y + 1, anchor="nw", width=tw, text=txt, fill=GREEN if ok else RED,
+                                     font=(FONT_MED, 8 if not self.small else 7, "bold"))
+                y = self.bbox(t)[3] + 2
+            if x.get("comp_why"):
+                txt = ("Nesta partida: " if not self.small else "") + " · ".join(x["comp_why"])
+                if not self.small:
+                    txt += f" ({'+' if x.get('comp', 0) >= 0 else ''}{x.get('comp', 0):.1f})".replace(".", ",")
+                t = self.create_text(tx, y + 1, anchor="nw", width=tw, text=txt,
+                                     fill=BLUE if x.get("comp", 0) > 0 else ORANGE,
+                                     font=(FONT_MED, 8 if not self.small else 7))
+                y = self.bbox(t)[3] + 2
+            if self.extra.get("note"):
+                t = self.create_text(tx, y + 1, anchor="nw", width=tw, text=self.extra["note"], fill=SUBTLE,
+                                     font=(FONT, 8))
+                y = self.bbox(t)[3] + 2
+        h = int(max(y + pad - 2, iy + bsz + pad - 2, self.min_h))
+        self.h = h
+        self.configure(height=h)
+        face = self.app.card_face(w, h, self.rarity, self.bgc, strong)
+        if face is not None:
+            self.face_item = self.create_image(0, 0, anchor="nw", image=face)
+            self.tag_lower(self.face_item)
+        else:
+            self.face_item = round_rect(self, 0, 0, w - 1, h - 1, 14, fill=body_col, outline=self.col, width=2)
+            self.tag_lower(self.face_item)
+        self.face_key = (w, h, self.rarity, self.bgc, bool(strong))
+
+    # ---------- brilho (prismática) ----------
+    def shine_step(self, now):
+        if self.busy or self.face_item is None:
+            return
+        t = (now + self.phase) % _Shine.PERIOD
+        if t > _Shine.SWEEP:
+            if getattr(self, "_shining", False):
+                self._shining = False
+                face = self.app.card_face(*self.face_key)
+                if face is not None:
+                    self.itemconfigure(self.face_item, image=face)
+            return
+        if self.frames is None:
+            self.frames = self.app.card_shine(*self.face_key) or []
+        if not self.frames:
+            return
+        k = min(len(self.frames) - 1, int(t / _Shine.SWEEP * len(self.frames)))
+        self._shining = True
+        self.itemconfigure(self.face_item, image=self.frames[k])
+
+    # ---------- virar ----------
+    def clicked(self, e=None):
+        if self.busy:
+            return "break"
+        self.flip(self.on_pick)
+        return "break"
+
+    def flip(self, then):
+        """A carta "vira": a frente estreita até sumir, o verso abre, e só então a lista se atualiza."""
+        if not HAVE_PIL:
+            then and then()
+            return
+        self.busy = True
+        self._pending = then
+
+        def lost(e):                                   # a tela foi redesenhada no meio da animação:
+            if e.widget is self and self._pending:     # a marcação não pode se perder
+                cb, self._pending = self._pending, None
+                try:
+                    self._root().after_idle(cb)
+                except Exception:
+                    pass
+        self.bind("<Destroy>", lost, add="+")
+        w, h = self.w, self.h
+        good = self.flip_good if self.flip_good is not None else True
+        back = card_back_pil(w, h, self.rarity, self.bgc, good)
+        steps = 6
+        covers = []
+
+        def close(i=1):
+            if not self._ok():
+                return
+            for c in covers:
+                self.delete(c)
+            covers.clear()
+            k = (w / 2) * ease_out(i / steps)
+            covers.append(self.create_rectangle(0, 0, k, h, fill=self.bgc, outline=""))
+            covers.append(self.create_rectangle(w - k, 0, w, h, fill=self.bgc, outline=""))
+            if i < steps:
+                self.after(16, lambda: close(i + 1))
+            else:
+                self.delete("all")
+                self.after(10, lambda: open_back(1))
+
+        imgs = []
+
+        def open_back(i):
+            if not self._ok():
+                return
+            self.delete("all")
+            bw = max(2, int(w * ease_out(i / steps)))
+            ph = ImageTk.PhotoImage(back.resize((bw, h)))
+            imgs.append(ph)
+            self.create_image(w / 2, 0, anchor="n", image=ph)
+            if i < steps:
+                self.after(16, lambda: open_back(i + 1))
+            else:
+                self.after(170, done)
+
+        def done():
+            self.busy = False
+            cb, self._pending = self._pending, None
+            if cb:
+                cb()
+            if self._ok():
+                self.draw()
+
+        close()
+
+    def _ok(self):
+        try:
+            return bool(self.winfo_exists())
+        except Exception:
+            return False
+
+
+# ----------------------------------------------------------------------------
+# 4.13 — SELEÇÃO DE CAMPEÕES COM CARA DO CLIENTE: retratos com a arte, selo de tier e elo
+# ----------------------------------------------------------------------------
+def portrait_pil(path, w, h, bg, focus=0.56, radius=14):
+    """Retrato em pé tirado da arte (splash): recorte centrado no campeão e degradê escuro embaixo."""
+    S = 2
+    W, H = w * S, h * S
+    im = Image.open(path).convert("RGB")
+    sc = max(W / im.width, H / im.height)
+    im = im.resize((int(im.width * sc) + 1, int(im.height * sc) + 1), Image.LANCZOS)
+    cx = int(im.width * focus)
+    left = max(0, min(im.width - W, cx - W // 2))
+    top = max(0, min(im.height - H, int((im.height - H) * 0.15)))
+    im = im.crop((left, top, left + W, top + H))
+    base = Image.new("RGB", (W, H), hex_rgb(bg))
+    grad = Image.linear_gradient("L").resize((W, H)).point(lambda v: int(min(255, max(0, (v - 70) * 1.55))))
+    im = Image.composite(base, im, grad)
+    top_shade = Image.linear_gradient("L").rotate(180).resize((W, H)).point(lambda v: int(max(0, v - 175) * 1.6))
+    im = Image.composite(base, im, top_shade)
+    out = Image.new("RGB", (W, H), hex_rgb(bg))
+    out.paste(im, (0, 0), rounded_mask((W, H), radius * S))
+    return out.resize((w, h), Image.LANCZOS)
+
+
+def tier_badge_pil(letter, color, size=34):
+    """Selo de tier (S, A, B, C…): escudo arredondado com degradê da cor e a letra."""
+    S = 3
+    W = size * S
+    out = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    m = Image.new("L", (W, W), 0)
+    d = ImageDraw.Draw(m)
+    r = W * 0.5
+    pts = [(W * 0.5, W * 0.04), (W * 0.93, W * 0.24), (W * 0.93, W * 0.62), (W * 0.5, W * 0.97),
+           (W * 0.07, W * 0.62), (W * 0.07, W * 0.24)]
+    d.polygon(pts, fill=255)
+    m = m.filter(ImageFilter.GaussianBlur(S * 0.6))
+    grad = diag_gradient((W, W), (mix(color, "#FFFFFF", 0.45), color, mix(color, "#000000", 0.45)))
+    out.paste(grad.convert("RGBA"), (0, 0), m)
+    inner = Image.new("L", (W, W), 0)
+    k = 0.11
+    pin = [(W * 0.5, W * (0.04 + k)), (W * (0.93 - k * 0.8), W * (0.24 + k * 0.4)),
+           (W * (0.93 - k * 0.8), W * (0.62 - k * 0.2)), (W * 0.5, W * (0.97 - k * 1.1)),
+           (W * (0.07 + k * 0.8), W * (0.62 - k * 0.2)), (W * (0.07 + k * 0.8), W * (0.24 + k * 0.4))]
+    ImageDraw.Draw(inner).polygon(pin, fill=255)
+    dark = Image.new("RGBA", (W, W), hex_rgb(mix(color, "#000000", 0.62)) + (255,))
+    out.paste(dark, (0, 0), inner.filter(ImageFilter.GaussianBlur(S * 0.5)))
+    dd = ImageDraw.Draw(out)
+    f = share_font("head", int(W * (0.46 if len(letter) == 1 else 0.36)))
+    dd.text((W / 2, W * 0.5), letter, font=f, fill=hex_rgb(mix(color, "#FFFFFF", 0.35)), anchor="mm")
+    return out.resize((size, size), Image.LANCZOS)
+
+
+RANK_COLORS = {"IRON": "#8A7C74", "BRONZE": "#B07A57", "SILVER": "#A9B6C4", "GOLD": "#E6B84F",
+               "PLATINUM": "#41C2B3", "EMERALD": "#2ECC71", "DIAMOND": "#7AA9FF", "MASTER": "#B65CFF",
+               "GRANDMASTER": "#E5484D", "CHALLENGER": "#F7D774"}
+
+
+def rank_gem_pil(tier, size=22):
+    """Joia do elo desenhada (quando não há o emblema oficial nos arquivos do app)."""
+    S = 3
+    W = size * S
+    col = RANK_COLORS.get(tier or "", "#94A3B8")
+    out = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    m = Image.new("L", (W, W), 0)
+    c = W / 2
+    ImageDraw.Draw(m).polygon([(c, W * 0.04), (W * 0.96, c), (c, W * 0.96), (W * 0.04, c)], fill=255)
+    grad = diag_gradient((W, W), (mix(col, "#FFFFFF", 0.55), col, mix(col, "#000000", 0.5)))
+    out.paste(grad.convert("RGBA"), (0, 0), m)
+    inner = Image.new("L", (W, W), 0)
+    k = W * 0.2
+    ImageDraw.Draw(inner).polygon([(c, k), (W - k, c), (c, W - k), (k, c)], fill=255)
+    out.paste(Image.new("RGBA", (W, W), hex_rgb(mix(col, "#000000", 0.35)) + (255,)), (0, 0), inner)
+    hl = Image.new("L", (W, W), 0)
+    ImageDraw.Draw(hl).polygon([(c, k), (W - k, c), (c, c)], fill=120)
+    out.paste(Image.new("RGBA", (W, W), hex_rgb(mix(col, "#FFFFFF", 0.4)) + (255,)), (0, 0), hl)
+    return out.resize((size, size), Image.LANCZOS)
+
+
+def form_grade(wr, n):
+    """Nota da fase do jogador (últimas partidas): S, A, B, C ou None sem dados."""
+    if wr is None or not n or n < 5:
+        return None
+    return "S" if wr >= 60 else "A" if wr >= 53 else "B" if wr >= 46 else "C"
+
+
+GRADE_COLORS = {"S": "#F5C542", "A": "#34D399", "B": "#60A5FA", "C": "#F87171", "D": "#F87171"}
 
 
 class PillButton(tk.Canvas):
@@ -11147,7 +11847,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.12.2"
+APP_VERSION = "4.13.0"
 
 try:
     import pystray
@@ -12917,10 +13617,12 @@ class EndgameCard:
                 c.create_text(W / 2, y + 52, text="CONQUISTA DESBLOQUEADA: " + ", ".join(pr["new_ach"]).upper(),
                               fill=VIBRANT_GOLD, font=(FONT_MED, 9, "bold"), width=W - 80)
         # botões
-        b1 = pill_button(self.win, "Ver relatório completo", self.open_report, primary=True)
-        b2 = pill_button(self.win, "Fechar", self.close)
-        c.create_window(W / 2 - 8, H - 34, anchor="e", window=b1)
-        c.create_window(W / 2 + 8, H - 34, anchor="w", window=b2)
+        self.r = r
+        bf = tk.Frame(self.win, bg=BG)
+        pill_button(bf, "Ver relatório completo", self.open_report, primary=True).pack(side="left")
+        pill_button(bf, "Compartilhar", self.share, icon="image", bg=BG).pack(side="left", padx=8)
+        pill_button(bf, "Fechar", self.close, bg=BG).pack(side="left")
+        c.create_window(W / 2, H - 34, anchor="center", window=bf)
         self.win.bind("<Escape>", lambda e: self.close())
         self.fade_in()
         self.win.after(45000, self.close)            # some sozinho depois de 45 s
@@ -12953,6 +13655,11 @@ class EndgameCard:
         if a < 1.0:
             self.win.after(16, lambda: self.fade_in(a + 0.08))
 
+    def share(self):
+        r = self.r
+        self.close()
+        ShareCardWindow(self.app, r)
+
     def open_report(self):
         self.close()
         try:
@@ -12967,6 +13674,374 @@ class EndgameCard:
             self.win.destroy()
         except tk.TclError:
             pass
+
+
+# ----------------------------------------------------------------------------
+# 4.13 — RESUMO DA PARTIDA PARA COMPARTILHAR (imagem 1200 × 675)
+# ----------------------------------------------------------------------------
+SHARE_W, SHARE_H = 1200, 675
+_SHARE_FONTS = {}
+
+
+def share_font(kind, size):
+    """Fonte para desenhar na imagem: as do app (pasta "fontes"); no Windows, as parecidas do sistema."""
+    key = (kind, size)
+    if key in _SHARE_FONTS:
+        return _SHARE_FONTS[key]
+    from PIL import ImageFont
+    win = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    names = {
+        "head": ["SpaceGrotesk-Bold.ttf", os.path.join(win, "bahnschrift.ttf"), os.path.join(win, "seguisb.ttf")],
+        "bold": ["Inter-Bold.ttf", os.path.join(win, "segoeuib.ttf")],
+        "med": ["Inter-Medium.ttf", os.path.join(win, "seguisb.ttf"), os.path.join(win, "segoeui.ttf")],
+        "reg": ["Inter-Regular.ttf", os.path.join(win, "segoeui.ttf")],
+        "mono": ["JetBrainsMono-Bold.ttf", os.path.join(win, "consolab.ttf")],
+    }[kind]
+    font = None
+    for n in names:
+        path = n if os.path.isabs(n) else os.path.join(FONTS_DIR, n)
+        try:
+            if os.path.exists(path):
+                font = ImageFont.truetype(path, size)
+                break
+        except Exception:
+            pass
+    if font is None:
+        try:
+            font = ImageFont.load_default(size)
+        except Exception:
+            font = ImageFont.load_default()
+    _SHARE_FONTS[key] = font
+    return font
+
+
+def _fmt_int(n):
+    return f"{int(n or 0):,}".replace(",", ".")
+
+
+def _rrect_alpha(base, box, radius, fill, alpha, outline=None, width=1):
+    """Retângulo arredondado semitransparente desenhado por cima da imagem (RGBA)."""
+    layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle(box, radius, fill=hex_rgb(fill) + (alpha,),
+                        outline=(hex_rgb(outline) + (255,)) if outline else None, width=width)
+    base.alpha_composite(layer)
+
+
+def _icon_rgba(path, size, radius=8, ring=None):
+    if not path:
+        return None
+    try:
+        im = Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
+    except Exception:
+        return None
+    m = rounded_mask((size, size), radius)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.paste(im, (0, 0), m)
+    if ring:
+        ImageDraw.Draw(out).rounded_rectangle((0, 0, size - 1, size - 1), radius, outline=hex_rgb(ring) + (255,),
+                                              width=2)
+    return out
+
+
+def share_card_pil(app, r, player=""):
+    """Desenha o cartão da partida: arte do campeão, resultado, KDA, números, itens, cartinhas e XP."""
+    W, H = SHARE_W, SHARE_H
+    champs = app.champs
+    res_col = GREEN if r.get("win") else RED
+    res_txt = "VITÓRIA" if r.get("win") else "DERROTA"
+    facts = r.get("facts") or {}
+    # ---- fundo: arte da skin, escura do lado do texto
+    img = Image.new("RGBA", (W, H), hex_rgb(BG) + (255,))
+    path = champs.splash_path(r["cid"], r.get("skin") or 0)
+    if path:
+        try:
+            sp = Image.open(path).convert("RGB")
+            sc = max(W / sp.width, H / sp.height)
+            sp = sp.resize((int(sp.width * sc) + 1, int(sp.height * sc) + 1), Image.LANCZOS)
+            left, top = (sp.width - W) // 2 + int(W * 0.08), int((sp.height - H) * 0.2)
+            left = max(0, min(left, sp.width - W))
+            sp = sp.crop((left, top, left + W, top + H))
+            img.paste(sp.convert("RGBA"), (0, 0))
+        except Exception:
+            pass
+    # escurece: forte à esquerda, suave à direita, e um degradê embaixo
+    gx = Image.linear_gradient("L").rotate(90).resize((W, H)).point(lambda v: int(max(0, 245 - v * 0.95)))
+    gy = Image.linear_gradient("L").resize((W, H)).point(lambda v: int(max(0, (v - 110) * 1.35)))
+    from PIL import ImageChops
+    shade = ImageChops.lighter(gx, gy).point(lambda v: max(v, 70))
+    dark = Image.new("RGBA", (W, H), hex_rgb(BG) + (255,))
+    img = Image.composite(dark, img, shade)
+    # brilho da cor do resultado no canto
+    glow = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(glow).ellipse((-260, -320, 520, 300), fill=120)
+    glow = glow.filter(ImageFilter.GaussianBlur(110))
+    img = Image.composite(Image.new("RGBA", (W, H), hex_rgb(res_col) + (255,)), img, glow.point(lambda v: v // 3))
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, W, 5), fill=hex_rgb(res_col))
+    # ---- cabeçalho
+    x0 = 56
+    try:
+        br = Image.open(BRASAO_PATH).convert("RGBA")
+        br.thumbnail((46, 46))
+        img.alpha_composite(br, (x0, 30))
+        hx = x0 + 58
+    except Exception:
+        hx = x0
+    d.text((hx, 32), "HUGINN", font=share_font("head", 24), fill=hex_rgb(ACCENT))
+    d.text((hx, 62), "resumo da partida", font=share_font("reg", 14), fill=hex_rgb(MUTED))
+    when = time.strftime("%d/%m/%Y", time.localtime((r.get("created") or 0) / 1000)) if r.get("created") else \
+        time.strftime("%d/%m/%Y")
+    info = f"{r.get('queue', '')}  ·  {int(round(r.get('mins') or 0))} min  ·  {when}"
+    f_info = share_font("med", 18)
+    d.text((W - 56, 40), info, font=f_info, fill=hex_rgb(FG), anchor="ra")
+    # ---- resultado (com brilho)
+    f_res = share_font("head", 96)
+    gl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(gl).text((x0 - 4, 104), res_txt, font=f_res, fill=hex_rgb(res_col) + (170,))
+    img.alpha_composite(gl.filter(ImageFilter.GaussianBlur(14)))
+    d = ImageDraw.Draw(img)
+    d.text((x0 - 4, 104), res_txt, font=f_res, fill=hex_rgb(res_col))
+    # ---- campeão
+    y = 236
+    ic = _icon_rgba(champs.icon_path(r["cid"]), 92, 16)
+    if ic:
+        d.rounded_rectangle((x0 - 4, y - 4, x0 + 96, y + 96), 20, fill=hex_rgb(res_col))
+        img.alpha_composite(ic, (x0, y))
+    d = ImageDraw.Draw(img)
+    d.text((x0 + 118, y + 2), r.get("champ") or champs.name(r["cid"]), font=share_font("bold", 40), fill=hex_rgb(FG))
+    if player:
+        d.text((x0 + 120, y + 54), player, font=share_font("med", 18), fill=hex_rgb(MUTED))
+    kda = f"{r.get('k', 0)} / {r.get('d', 0)} / {r.get('a', 0)}"
+    d.text((x0, y + 118), kda, font=share_font("mono", 48), fill=hex_rgb(FG))
+    kw = d.textlength(kda, font=share_font("mono", 48))
+    d.text((x0 + kw + 22, y + 136), f"KDA {r.get('kda', 0):.2f}".replace(".", ","), font=share_font("med", 22),
+           fill=hex_rgb(ACCENT))
+    # ---- nota (selo redondo)
+    g = r.get("grade") or ""
+    if g:
+        gcol = grade_color(g)
+        cx, cy, rad = W - 140, 250, 78
+        ring = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        dd = ImageDraw.Draw(ring)
+        dd.ellipse((cx - rad - 14, cy - rad - 14, cx + rad + 14, cy + rad + 14), fill=hex_rgb(gcol) + (90,))
+        img.alpha_composite(ring.filter(ImageFilter.GaussianBlur(18)))
+        d = ImageDraw.Draw(img)
+        d.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=hex_rgb(mix(BG, gcol, 0.22)), outline=hex_rgb(gcol),
+                  width=4)
+        d.text((cx, cy - 44), "NOTA", font=share_font("med", 16), fill=hex_rgb(gcol), anchor="mm")
+        d.text((cx, cy + 4), grade_txt(g), font=share_font("head", 64 if len(g) == 1 else 54), fill=hex_rgb(gcol),
+               anchor="mm")
+        if r.get("score") is not None:
+            d.text((cx, cy + 48), f"{r['score']} de 100", font=share_font("med", 14), fill=hex_rgb(gcol), anchor="mm")
+    # ---- números
+    mins = max(1.0, float(r.get("mins") or 1))
+    tiles = [("DANO", _fmt_int(facts.get("damage")), f"{_fmt_int(r.get('dpm'))}/min"),
+             ("FARM", str(facts.get("cs", "—")), f"{str(r.get('cspm', 0)).replace('.', ',')}/min"),
+             ("PARTICIPAÇÃO", f"{r.get('kp', 0)}%", f"{r.get('dshare', 0)}% do dano do time"),
+             ("OURO", _fmt_int(facts.get("gold")), f"{_fmt_int((facts.get('gold') or 0) / mins)}/min")]
+    ty, tw_, gap = 440, 250, 16
+    for i, (lab, val, sub) in enumerate(tiles):
+        tx = x0 + i * (tw_ + gap)
+        _rrect_alpha(img, (tx, ty, tx + tw_, ty + 92), 16, SURFACE, 205, outline=mix(SURFACE, FG, 0.12))
+        d = ImageDraw.Draw(img)
+        d.text((tx + 18, ty + 14), lab, font=share_font("med", 13), fill=hex_rgb(MUTED))
+        d.text((tx + 18, ty + 32), val, font=share_font("head", 30), fill=hex_rgb(FG))
+        d.text((tx + 18, ty + 68), sub, font=share_font("reg", 13), fill=hex_rgb(SUBTLE))
+    # ---- itens e cartinhas
+    by = 548
+    d.text((x0, by), "ITENS", font=share_font("med", 13), fill=hex_rgb(MUTED))
+    for i, iid in enumerate((r.get("items") or [])[:6]):
+        it = _icon_rgba(champs.asset_path("item", f"{int(iid)}.png"), 50, 8, ring=mix(BG, FG, 0.25))
+        if it:
+            img.alpha_composite(it, (x0 + i * 58, by + 20))
+    augs = [a for a in (r.get("augments") or []) if a][:6]
+    if augs:
+        ax = x0 + 6 * 58 + 40
+        d = ImageDraw.Draw(img)
+        d.text((ax, by), "CARTINHAS", font=share_font("med", 13), fill=hex_rgb(MUTED))
+        for i, aid in enumerate(augs):
+            info_ = (getattr(champs, "augments", {}) or {}).get(int(aid)) or {}
+            try:
+                b = aug_badge_pil(champs.augment_icon_path(aid), 46, info_.get("rarity") or "Prata")
+                img.alpha_composite(b, (ax - 3 + i * 58, by + 17))
+            except Exception:
+                pass
+    # ---- rodapé: XP, nível e conquistas
+    pr = r.get("progress") or {}
+    d = ImageDraw.Draw(img)
+    fy = H - 38
+    if pr:
+        txt = f"+{pr.get('xp', 0)} XP  ·  NÍVEL {pr.get('level', 1)}" + ("  ·  SUBIU DE NÍVEL!" if pr.get("level_up") else "")
+        d.text((x0, fy), txt, font=share_font("bold", 18), fill=hex_rgb(VIBRANT_GOLD))
+        if pr.get("new_ach"):
+            tl = d.textlength(txt, font=share_font("bold", 18))
+            d.text((x0 + tl + 24, fy + 2), "Conquista: " + ", ".join(pr["new_ach"])[:60],
+                   font=share_font("med", 16), fill=hex_rgb(FG))
+    d.text((W - 56, fy + 2), f"Huginn {APP_VERSION}", font=share_font("reg", 14), fill=hex_rgb(SUBTLE), anchor="ra")
+    return img.convert("RGB")
+
+
+def pictures_dir():
+    """Pasta Imagens do Windows (mesmo se estiver no OneDrive); senão ~/Pictures."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD),
+                            ("d", ctypes.c_ubyte * 8)]
+            g = GUID(0x33E28130, 0x4E1E, 0x4676, (ctypes.c_ubyte * 8)(0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB))
+            p = ctypes.c_wchar_p()
+            sh = ctypes.windll.shell32
+            sh.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                                                ctypes.POINTER(ctypes.c_wchar_p)]
+            if sh.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p)) == 0 and p.value:
+                out = p.value
+                ctypes.windll.ole32.CoTaskMemFree(p)
+                return out
+        except Exception:
+            pass
+    for c in ("~/Pictures", "~/Imagens"):
+        c = os.path.expanduser(c)
+        if os.path.isdir(c):
+            return c
+    return DATA_DIR
+
+
+def save_share_image(img, champ, created=None):
+    folder = os.path.join(pictures_dir(), "Huginn")
+    os.makedirs(folder, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H%M", time.localtime((created or 0) / 1000)) if created else \
+        time.strftime("%Y-%m-%d_%H%M")
+    safe = re.sub(r"[^A-Za-z0-9]+", "", champ or "partida") or "partida"
+    path = os.path.join(folder, f"huginn_{safe}_{stamp}.png")
+    img.save(path, "PNG")
+    return path
+
+
+def copy_image_to_clipboard(img):
+    """Copia a imagem para a área de transferência do Windows (cola direto no WhatsApp/Discord)."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "BMP")
+    data = buf.getvalue()[14:]                      # sem o cabeçalho do arquivo: fica o DIB
+    k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+    k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k32.GlobalAlloc.restype = wintypes.HGLOBAL
+    k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    u32.SetClipboardData.restype = wintypes.HANDLE
+    u32.OpenClipboard.argtypes = [wintypes.HWND]
+    h = k32.GlobalAlloc(0x0002, len(data))          # GMEM_MOVEABLE
+    if not h:
+        return False
+    p = k32.GlobalLock(h)
+    ctypes.memmove(p, data, len(data))
+    k32.GlobalUnlock(h)
+    for _ in range(5):                              # outro programa pode estar com a área ocupada
+        if u32.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        k32.GlobalFree(h)
+        return False
+    try:
+        u32.EmptyClipboard()
+        if not u32.SetClipboardData(8, h):          # CF_DIB
+            k32.GlobalFree(h)
+            return False
+    finally:
+        u32.CloseClipboard()
+    return True
+
+
+class ShareCardWindow:
+    """Janela com a prévia do cartão da partida e os botões Salvar imagem / Copiar."""
+
+    def __init__(self, app, r):
+        self.app, self.r = app, r
+        self.pil = None
+        win = self.win = tk.Toplevel(app.root)
+        win.title("Huginn · Cartão da partida")
+        win.configure(bg=BG)
+        pw, ph = 840, 473
+        win.geometry(f"{pw + 40}x{ph + 120}")
+        self.cv = tk.Canvas(win, width=pw, height=ph, bg=BG, highlightthickness=0)
+        self.cv.pack(padx=20, pady=(20, 10))
+        self.cv.create_text(pw / 2, ph / 2, text="Montando o cartão…", fill=MUTED, font=(FONT_MED, 11))
+        bar = tk.Frame(win, bg=BG)
+        bar.pack(fill="x", padx=20)
+        self.msg = tk.Label(bar, text="", bg=BG, fg=MUTED, font=(FONT, 9))
+        self.msg.pack(side="left")
+        pill_button(bar, "Fechar", win.destroy, bg=BG).pack(side="right")
+        pill_button(bar, "Copiar", self.copy, icon="image", bg=BG).pack(side="right", padx=8)
+        pill_button(bar, "Salvar imagem", self.save, icon="download", primary=True).pack(side="right")
+        win.bind("<Escape>", lambda e: win.destroy())
+
+        def work():
+            try:
+                app.champs.ensure_splash(r["cid"], r.get("skin") or 0)
+                app.champs.ensure_icon(r["cid"])
+            except Exception:
+                pass
+            try:
+                img = share_card_pil(app, r, app.share_player_name())
+            except Exception as e:
+                boot_log(f"cartão da partida: {e!r}")
+                img = None
+            app.ui(lambda: self.show(img))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show(self, img):
+        try:
+            if not self.win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.cv.delete("all")
+        if img is None:
+            self.cv.create_text(420, 236, text="Não deu para montar o cartão desta partida.", fill=RED,
+                                font=(FONT_MED, 11))
+            return
+        self.pil = img
+        pw, ph = int(self.cv["width"]), int(self.cv["height"])
+        self.ph = ImageTk.PhotoImage(img.resize((pw, ph), Image.LANCZOS))
+        self.cv.create_image(0, 0, anchor="nw", image=self.ph)
+
+    def save(self):
+        if self.pil is None:
+            return
+        try:
+            path = save_share_image(self.pil, self.r.get("champ"), self.r.get("created"))
+        except Exception as e:
+            self.msg.config(text=f"Não deu para salvar: {e}", fg=RED)
+            return
+        self.msg.config(text=f"Salvo em {path}", fg=GREEN)
+        self.path = path
+        if sys.platform == "win32":
+            try:
+                subprocess.Popen(["explorer", "/select,", path])
+            except Exception:
+                pass
+
+    def copy(self):
+        if self.pil is None:
+            return
+        ok = False
+        try:
+            ok = copy_image_to_clipboard(self.pil)
+        except Exception:
+            ok = False
+        self.msg.config(text="Copiado! Cole com Ctrl+V no WhatsApp ou no Discord." if ok else
+                        "Não deu para copiar. Use \"Salvar imagem\".", fg=GREEN if ok else ORANGE)
 
 
 class BuildEditor:
@@ -13304,6 +14379,11 @@ class MatchDetail:
         if m.get("lp_delta") is not None:
             ttk.Label(win, text=f"PDL: {m['lp_before']}  →  {m['lp_after']}  ({m['lp_delta']:+d})",
                       style="Note.TLabel", padding=(12, 0)).pack(anchor="w")
+        if not m.get("remake"):
+            sb_ = tk.Frame(win, bg=BG)
+            sb_.pack(fill="x", padx=12, pady=(4, 0))
+            pill_button(sb_, "Cartão para compartilhar", lambda: app.open_share_card(m["game_id"]), icon="image",
+                        bg=BG).pack(side="left")
         body = ScrollFrame(win, BG)
         body.pack(fill="both", expand=True, padx=12, pady=8)
         inner = body.inner
@@ -14312,6 +15392,54 @@ class App:
     def aug_img(self, aid, size=32):
         return self.load_image(("aug", int(aid or 0), size), self.champs.augment_icon_path(aid), size)
 
+    def aug_badge(self, aid, size, rarity):
+        """Ícone da cartinha na moldura de metal da raridade (imagem com transparência, em cache)."""
+        path = self.champs.augment_icon_path(aid) if aid else None
+        key = ("badge", int(aid or 0), size, rarity, bool(path))
+        if key in self.icon_cache:
+            return self.icon_cache[key]
+        if not HAVE_PIL:
+            return None
+        try:
+            img = ImageTk.PhotoImage(aug_badge_pil(path, size, rarity))
+        except Exception:
+            return None
+        self.icon_cache[key] = img
+        return img
+
+    def card_face(self, w, h, rarity, bg, strong=False):
+        if not HAVE_PIL or w < 20 or h < 20:
+            return None
+        key = ("face", w, h, rarity, bg, bool(strong))
+        hit = _CARD_CACHE.get(key)
+        if hit is not None:
+            _CARD_CACHE.move_to_end(key)
+            return hit[0]
+        try:
+            pil = card_face_pil(w, h, rarity, bg, strong)
+            ph = ImageTk.PhotoImage(pil)
+        except Exception:
+            return None
+        _cache_put(key, (ph, pil))
+        return ph
+
+    def card_shine(self, w, h, rarity, bg, strong=False):
+        key = ("shine", w, h, rarity, bg, bool(strong))
+        hit = _CARD_CACHE.get(key)
+        if hit is not None:
+            _CARD_CACHE.move_to_end(key)
+            return hit
+        self.card_face(w, h, rarity, bg, strong)
+        base = _CARD_CACHE.get(("face", w, h, rarity, bg, bool(strong)))
+        if not base:
+            return None
+        try:
+            frames = [ImageTk.PhotoImage(f) for f in shine_frames(base[1], rarity)]
+        except Exception:
+            return None
+        _cache_put(key, frames)
+        return frames
+
     def fetch_aug_icons(self, ids, then=None):
         """Baixa os ícones que faltam (em segundo plano) e redesenha uma vez quando terminar."""
         missing = [a for a in ids if a and not self.champs.augment_icon_path(a)
@@ -14330,14 +15458,7 @@ class App:
         """Uma cartinha: ícone com moldura da raridade, nome, etiquetas e o porquê."""
         col = AUG_RARITY_COLOR.get(x["rarity"], MUTED)
         row = tk.Frame(parent, bg=bg)
-        img = self.aug_img(x["id"], size)
-        frame = tk.Frame(row, bg=col, padx=2, pady=2)
-        frame.pack(side="left", anchor="n")
-        if img:
-            tk.Label(frame, image=img, bg=bg, bd=0).pack()
-        else:
-            tk.Label(frame, text="✦", bg=mix(bg, col, 0.25), fg=col, width=3, height=1,
-                     font=(FONT_HEAD, 13, "bold")).pack()
+        self.aug_icon_box(row, x["id"], size, col, bg).pack(side="left", anchor="n")
         txt = tk.Frame(row, bg=bg)
         txt.pack(side="left", fill="x", expand=True, padx=(8, 0))
         top = tk.Frame(txt, bg=bg)
@@ -14354,6 +15475,9 @@ class App:
         return row
 
     def aug_icon_box(self, parent, aid, size, col, bg):
+        badge = self.aug_badge(aid, size, rarity_of_color(col))
+        if badge:
+            return tk.Label(parent, image=badge, bg=bg, bd=0)
         img = self.aug_img(aid, size)
         f = tk.Frame(parent, bg=col, padx=2, pady=2)
         if img:
@@ -14366,57 +15490,8 @@ class App:
         return f
 
     def aug_row(self, parent, x, rank, bg, col, width):
-        """Uma cartinha do plano: posição, ícone com moldura da raridade, nome e números em selinhos.
-        A 1ª opção de cada raridade fica destacada (fundo da cor da raridade e ícone maior)."""
-        first = rank == 1
-        if first:
-            bg = mix(bg, col, 0.16)
-        r = tk.Frame(parent, bg=bg, padx=8 if first else 0, pady=8 if first else 0)
-        num = tk.Canvas(r, width=22, height=22, bg=bg, highlightthickness=0)
-        num.create_oval(1, 1, 21, 21, fill=mix(bg, col, 0.25 if rank > 1 else 0.6), outline="")
-        num.create_text(11, 11, text=str(rank), fill=FG if rank > 1 else BG, font=(FONT_HEAD, 9, "bold"))
-        num.pack(side="left", anchor="n", pady=(10, 0), padx=(0, 8))
-        self.aug_icon_box(r, x["id"], 48 if first else 40, col, bg).pack(side="left", anchor="n")
-        txt = tk.Frame(r, bg=bg)
-        txt.pack(side="left", fill="x", expand=True, padx=(10, 0))
-        if first:
-            tk.Label(txt, text="PEGUE PRIMEIRO", bg=bg, fg=col, font=(FONT_MED, 7, "bold"), anchor="w").pack(fill="x")
-        tk.Label(txt, text=x["name"], bg=bg, fg=FG, font=(FONT_MED, 11 if first else 10, "bold"), anchor="w",
-                 justify="left",
-                 wraplength=max(120, width - 110)).pack(fill="x")
-        chips = tk.Frame(txt, bg=bg)
-        chips.pack(fill="x", pady=(3, 0))
-
-        def chip(text, fg, fill):
-            tk.Label(chips, text=text, bg=fill, fg=fg, font=(FONT_MED, 8, "bold"), padx=6, pady=1
-                     ).pack(side="left", padx=(0, 4))
-        if "wr" in x:
-            d = x.get("delta", 0)
-            good = GREEN if d >= 2 else ORANGE if d >= 0 else RED
-            chip(f"{x['wr']:.1f}%".replace(".", ","), good, mix(bg, good, 0.16))
-            chip(f"{'+' if d >= 0 else ''}{d:.1f}".replace(".", ","), good, mix(bg, good, 0.08))
-        if width < 300:                    # coluna estreita: jogos e confiança numa segunda linha
-            chips = tk.Frame(txt, bg=bg)
-            chips.pack(fill="x", pady=(2, 0))
-        tk.Label(chips, text=f"{x.get('games', 0)} jogos", bg=bg, fg=SUBTLE, font=(FONT, 8)
-                 ).pack(side="left", padx=(2, 4))
-        # confiança em 3 bolinhas DESENHADAS (sem símbolo de fonte: no Windows com Tk 9, procurar uma fonte
-        # que tenha o símbolo pode travar o app)
-        full = {"alta": 3, "média": 2}.get(x.get("conf"), 1)
-        cv = tk.Canvas(chips, width=26, height=10, bg=bg, highlightthickness=0, bd=0)
-        for k in range(3):
-            cv.create_oval(1 + k * 9, 2, 7 + k * 9, 8, outline=SUBTLE, fill=SUBTLE if k < full else bg)
-        cv.pack(side="left")
-        if x.get("with"):
-            tk.Label(txt, text=x.get("why") or f"combina com {x['with']} (já pega)", bg=bg,
-                     fg=GREEN if x.get("syn", 0) >= 0 else RED, font=(FONT_MED, 8, "bold"), anchor="w",
-                     justify="left", wraplength=max(120, width - 90)).pack(fill="x", pady=(3, 0))
-        if x.get("comp_why"):
-            tk.Label(txt, text="Nesta partida: " + " · ".join(x["comp_why"]) +
-                     f" ({'+' if x.get('comp', 0) >= 0 else ''}{x.get('comp', 0):.1f})".replace(".", ","), bg=bg,
-                     fg=BLUE if x.get("comp", 0) > 0 else ORANGE, font=(FONT_MED, 8), anchor="w",
-                     justify="left", wraplength=max(120, width - 90)).pack(fill="x", pady=(2, 0))
-        return r
+        """Uma cartinha do plano, desenhada como carta (a 1ª de cada raridade fica destacada)."""
+        return AugCard(self, parent, x, rank, bg=bg, width=max(140, width - 30))
 
     def augment_panel(self, parent, adv, my_cid, bg=SURFACE, width=900, compact=False):
         """Painel: melhores cartinhas para você (por raridade) + para cada aliado + as que ajudam o time."""
@@ -14584,6 +15659,13 @@ class App:
         if not cid:
             return
         tip = "Clique se você pegou esta cartinha (a lista se adapta)"
+        if isinstance(widget, AugCard):
+            widget.on_pick = lambda a=aid: self.toggle_aug_pick(a, cid)
+            widget.flip_good = int(aid) not in self.picked_augs(cid)
+            widget.configure(cursor="hand2")
+            widget.bind("<Button-1>", widget.clicked)
+            widget.bind("<Enter>", lambda e: self.status.config(text=tip), add="+")
+            return
 
         def go(e, a=aid):
             self.toggle_aug_pick(a, cid)
@@ -14707,51 +15789,42 @@ class App:
                      and (not text or text in v["name"].lower())]
             items.sort(key=lambda v: (order.get(v["rarity"], 9), rank.get(v["id"], 999), v["name"].lower()))
             mine_ = set(self.picked_augs(cid)) if cid else set()
-            for v in items[:400]:
-                r = RoundFrame(sf.inner)
-                r.pack(fill="x", pady=3, padx=4)
-                if v["id"] in mine_:
-                    tk.Label(r, text="PEGUEI", bg=mix(SURFACE, GREEN, 0.22), fg=GREEN, font=(FONT_MED, 8, "bold"),
-                             padx=8, pady=2).pack(side="right", padx=12)
-                col = AUG_RARITY_COLOR.get(v["rarity"], MUTED)
-                img = self.aug_img(v["id"], 40)
-                f = tk.Frame(r, bg=col, padx=2, pady=2)
-                f.pack(side="left", padx=10, pady=8)
-                if img:
-                    tk.Label(f, image=img, bg=SURFACE, bd=0).pack()
-                else:
-                    tk.Label(f, text="✦", bg=mix(SURFACE, col, 0.25), fg=col, width=3, height=2,
-                             font=(FONT_HEAD, 12, "bold")).pack()
-                mid = tk.Frame(r, bg=SURFACE)
-                mid.pack(side="left", fill="x", expand=True, pady=6)
-                tk.Label(mid, text=v["name"], bg=SURFACE, fg=FG, font=(FONT_MED, 11, "bold"), anchor="w"
-                         ).pack(fill="x")
-                tags = " · ".join(AUG_TAG_PT.get(t, "") for t in v["tags"] if AUG_TAG_PT.get(t))
-                tk.Label(mid, text=v["rarity"] + (f"  ·  {tags}" if tags else ""), bg=SURFACE, fg=col,
-                         font=(FONT, 8), anchor="w").pack(fill="x")
+            grid = tk.Frame(sf.inner, bg=BG)
+            grid.pack(fill="x", padx=4)
+            ncol = 4
+            for c_ in range(ncol):
+                grid.columnconfigure(c_, weight=1, uniform="cat")
+            for n_, v in enumerate(items[:400]):
                 s = stat.get(v["id"])
                 top = ", ".join(self.champs.name(c) for c, _ in champs_by.get(v["id"], Counter()).most_common(3))
                 info = (f"escolhida {s[0]}× · {round(100 * s[1] / s[0])}% de vitória" if s and s[0] >= 10 else
                         f"escolhida {s[0]}× (poucos dados)" if s else "ainda não vista nas partidas coletadas")
-                tk.Label(mid, text=info + (f" · mais usada por {top}" if top else ""), bg=SURFACE, fg=MUTED,
-                         font=(FONT, 8), anchor="w").pack(fill="x")
+                if top:
+                    info += f"\nmais usada por {top}"
+                tg = " · ".join(AUG_TAG_PT.get(t, "") for t in v["tags"] if AUG_TAG_PT.get(t))
+                tags = []
+                if v["id"] in mine_:
+                    tags.append(("PEGUEI", GREEN))
                 if v["id"] in rank and rank[v["id"]] <= 3:
-                    tk.Label(r, text=f"top {rank[v['id']]} para {self.champs.name(cid)}", bg=mix(SURFACE, GREEN, 0.15),
-                             fg=GREEN, font=(FONT_MED, 8, "bold"), padx=8, pady=2).pack(side="right", padx=12)
+                    tags.append((f"TOP {rank[v['id']]} P/ {self.champs.name(cid).upper()}"[:26], GREEN))
+                desc = re.sub(r"\s+", " ", v.get("desc") or "").strip()
+                if len(desc) > 120:
+                    desc = desc[:117].rsplit(" ", 1)[0] + "…"
+                card = AugCard(self, grid, v, 0, bg=BG, width=180, layout="tall", min_h=258 if desc else 196,
+                               extra={"sub": v["rarity"] + (f"  ·  {tg}" if tg else ""), "info": info, "tags": tags,
+                                      "desc": desc})
+                card.grid(row=n_ // ncol, column=n_ % ncol, sticky="ew", padx=5, pady=5)
                 if cid:
-                    def toggle(e, a=v["id"]):
+                    def toggle(a=v["id"]):
                         self.toggle_aug_pick(a, cid)
                         if win.winfo_exists():
                             y0 = sf.canvas.yview()[0]
                             draw()
                             win.after_idle(lambda: sf.canvas.yview_moveto(y0))
-                        return "break"
-                    for w_ in [r] + list(r.winfo_children()) + [g for ch in r.winfo_children() for g in ch.winfo_children()]:
-                        try:
-                            w_.configure(cursor="hand2")
-                        except tk.TclError:
-                            pass
-                        w_.bind("<Button-1>", toggle)
+                    card.on_pick = toggle
+                    card.flip_good = v["id"] not in mine_
+                    card.configure(cursor="hand2")
+                    card.bind("<Button-1>", card.clicked)
             self.fetch_aug_icons([v["id"] for v in items[:400]], then=lambda: win.winfo_exists() and draw())
         q.trace_add("write", draw)
         cb.bind("<<ComboboxSelected>>", draw)
@@ -15627,46 +16700,8 @@ class App:
         return box
 
     def aug_line(self, parent, x, rank, bg, col, width):
-        """Uma cartinha numa linha compacta: posição, ícone, nome e números. A 1ª fica destacada."""
-        first = rank == 1
-        rbg = mix(bg, col, 0.18) if first else bg
-        r = tk.Frame(parent, bg=rbg, padx=6, pady=5)
-        num = tk.Canvas(r, width=16, height=16, bg=rbg, highlightthickness=0)
-        num.create_oval(1, 1, 15, 15, fill=mix(rbg, col, 0.7 if first else 0.25), outline="")
-        num.create_text(8, 8, text=str(rank), fill=BG if first else FG, font=(FONT_HEAD, 7, "bold"))
-        num.pack(side="left", anchor="n", pady=(8, 0), padx=(0, 5))
-        self.aug_icon_box(r, x["id"], 30, col, rbg).pack(side="left", anchor="n")
-        txt = tk.Frame(r, bg=rbg)
-        txt.pack(side="left", fill="x", expand=True, padx=(7, 0))
-        if first:
-            tk.Label(txt, text="PEGUE PRIMEIRO", bg=rbg, fg=col, font=(FONT_MED, 6, "bold"), anchor="w").pack(fill="x")
-        tk.Label(txt, text=x["name"], bg=rbg, fg=FG, font=(FONT_MED, 9, "bold"), anchor="w", justify="left",
-                 wraplength=max(80, width - 72)).pack(fill="x")
-        line = tk.Frame(txt, bg=rbg)
-        line.pack(fill="x", pady=(2, 0))
-        if "wr" in x:
-            d = x.get("delta", 0)
-            good = GREEN if d >= 2 else ORANGE if d >= 0 else RED
-            tk.Label(line, text=f"{x['wr']:.1f}%".replace(".", ","), bg=mix(rbg, good, 0.18), fg=good,
-                     font=(FONT_MED, 7, "bold"), padx=4).pack(side="left")
-            tk.Label(line, text=f"{'+' if d >= 0 else ''}{d:.1f}".replace(".", ","), bg=rbg, fg=good,
-                     font=(FONT_MED, 7, "bold")).pack(side="left", padx=(4, 0))
-        if width < 240:                                  # coluna estreita: os jogos vão para a linha de baixo
-            tk.Label(txt, text=f"{x.get('games', 0)} jogos", bg=rbg, fg=SUBTLE, font=(FONT, 7), anchor="w"
-                     ).pack(fill="x")
-        else:
-            tk.Label(line, text=f"{x.get('games', 0)} jogos", bg=rbg, fg=SUBTLE, font=(FONT, 7)
-                     ).pack(side="left", padx=(6, 0))
-        if x.get("with"):
-            tk.Label(txt, text=(f"combina com {x['with']} (já pega)" if x.get("syn", 0) >= 0 else
-                                f"não combina com {x['with']}"), bg=rbg, fg=GREEN if x.get("syn", 0) >= 0 else RED,
-                     font=(FONT_MED, 7, "bold"), anchor="w", justify="left", wraplength=max(80, width - 72)
-                     ).pack(fill="x", pady=(2, 0))
-        if x.get("comp_why"):
-            tk.Label(txt, text=" · ".join(x["comp_why"]), bg=rbg, fg=BLUE if x.get("comp", 0) > 0 else ORANGE,
-                     font=(FONT_MED, 7), anchor="w", justify="left", wraplength=max(80, width - 72)
-                     ).pack(fill="x", pady=(1, 0))
-        return r
+        """Uma cartinha em carta compacta (página Build): posição, ícone, nome e números."""
+        return AugCard(self, parent, x, rank, bg=bg, width=max(120, width), small=True)
 
     def cards_block(self, parent, adv, cid, width):
         """Cartinhas: as 3 raridades lado a lado, 3 opções cada, em linhas compactas."""
@@ -16624,8 +17659,8 @@ class App:
             c = ELEV if active else SIDEBAR
             for w in (row, ic, tx):
                 w.config(bg=c)
-            bar.config(bg=ACCENT if active else c)
-            img = ICONS.get(icon, 18, ACCENT if active else MUTED)
+            bar.config(bg=accent_now() if active else c)
+            img = ICONS.get(icon, 18, accent_now() if active else MUTED)
             if img:
                 ic.config(image=img)
             tx.config(fg=FG if active else MUTED)
@@ -19142,6 +20177,82 @@ class App:
                 pass
         return False
 
+    def update_tint(self, force=False):
+        """Liga a cor do campeão (seleção/partida) ou volta ao dourado (fora de partida ou desligado)."""
+        mine = (self.cs or {}).get("mine") or {}
+        cid = int(mine.get("champ") or 0)
+        if not cid or self.cfg.get("champ_tint") is False:
+            self._tint_key = None
+            if set_tint(None) or force:
+                self.refresh_nav_tint()
+            return
+        key = (cid, int(mine.get("skin") or 0))
+        if key == getattr(self, "_tint_key", None) and not force:
+            return
+        self._tint_key = key
+
+        def work():
+            path = None
+            try:
+                self.champs.ensure_splash(cid, key[1])
+                path = self.champs.splash_path(cid, key[1])
+            except Exception:
+                pass
+            col = champ_color(path)
+
+            def apply():
+                if getattr(self, "_tint_key", None) != key:
+                    return                                  # trocou de campeão no meio do caminho
+                if set_tint(col) or force:
+                    self.refresh_nav_tint()
+            self.ui(apply)
+        threading.Thread(target=work, daemon=True).start()
+
+    def refresh_nav_tint(self):
+        try:
+            for k, (row, bar, ic, tx, icon) in self.nav_items.items():
+                if k == self.GROUP_OF.get(self.current_page, self.current_page):
+                    bar.config(bg=accent_now())
+                    img = ICONS.get(icon, 18, accent_now())
+                    if img:
+                        ic.config(image=img)
+        except Exception:
+            pass
+
+    def share_player_name(self):
+        name = (self.cfg.get("riot_id") or (self.me or {}).get("name") or "").strip()
+        return name
+
+    def open_share_card(self, gid):
+        """Cartão para compartilhar de uma partida do histórico (refaz o resumo com os dados guardados)."""
+        r = None
+        last = getattr(self, "report", None)
+        if last and int(last.get("gid") or 0) == int(gid):
+            r = dict(last)
+            if not r.get("augments"):
+                try:
+                    r["augments"] = (post_game_report(self.db, self.champs, gid) or {}).get("augments") or []
+                except Exception:
+                    pass
+        else:
+            try:
+                r = post_game_report(self.db, self.champs, gid)
+            except Exception as e:
+                boot_log(f"cartão da partida {gid}: {e!r}")
+                r = None
+            if r and r.get("skin") is None:
+                try:
+                    self.pick_report_skin(r)
+                except Exception:
+                    pass
+        if not r:
+            try:
+                messagebox.showinfo(APP_TITLE, "Não tenho os dados completos desta partida para montar o cartão.")
+            except Exception:
+                pass
+            return
+        ShareCardWindow(self, r)
+
     def show_endgame(self):
         """Abre o cartão de fim de partida (depois de baixar a arte da skin, se precisar)."""
         r = getattr(self, "report", None)
@@ -19793,6 +20904,17 @@ class App:
                 wdg.bind("<Button-1>", lambda e, n=name: (cfg.set("accent", n), self.accent_msg.config(
                     text=f"Cor \"{n}\" salva. Feche e abra o app para aplicar.")))
         self.accent_msg.pack(anchor="w", pady=(4, 0))
+        trow2 = tk.Frame(b1, bg=SURFACE)
+        trow2.pack(anchor="w", fill="x", pady=(14, 0))
+        self.var_tint = tk.BooleanVar(value=cfg.get("champ_tint") is not False)
+
+        def on_tint():
+            cfg.set("champ_tint", self.var_tint.get())
+            self.update_tint(force=True)
+        ToggleSwitch(trow2, self.var_tint, command=on_tint, width=44, height=24).pack(side="left")
+        tk.Label(trow2, text="Cor do campeão: na seleção e durante a partida, bordas e destaques ganham a cor da "
+                             "arte do seu campeão (o dourado continua como base). Vale na hora.",
+                 bg=SURFACE, fg=FG, font=(FONT, 9), wraplength=820, justify="left").pack(side="left", padx=10)
         tk.Label(b1, text=f"Fontes em uso: {FONT} (texto), {FONT_HEAD} (títulos), {FONT_MONO} (números).",
                  bg=SURFACE, fg=MUTED, font=(FONT, 9)).pack(anchor="w", pady=(12, 0))
         if not HAVE_PIL:
@@ -20283,6 +21405,7 @@ class App:
                         if auto and data == "Lobby" and in_flow and self.current_page != "painel":
                             self.show_page("painel")
                         self.cs = None
+                        self.update_tint()
                         self.render_overview()
                         self.render_team()
                         self.render_enemies()
@@ -20377,6 +21500,7 @@ class App:
                 elif kind == "champselect":
                     self.cs = data
                     mine_cs = (data or {}).get("mine") or {}
+                    self.update_tint()
                     if mine_cs.get("champ") and mine_cs.get("skin") is not None:   # lembra a skin escolhida
                         sk = dict(self.cfg.get("skin_by_champ") or {})
                         if sk.get(str(mine_cs["champ"])) != mine_cs["skin"]:
@@ -20475,15 +21599,183 @@ class App:
         cv.create_image(0, 0, anchor="nw", image=img)
         ic = self.icon(mine["champ"], 72)
         if ic:
-            round_rect(cv, 20, 28, 98, 106, 10, fill=ACCENT, outline="")
+            round_rect(cv, 20, 28, 98, 106, 10, fill=accent_now(), outline="")
             cv.create_image(23, 31, anchor="nw", image=ic)
-        cv.create_text(118, 46, anchor="w", text="SEU CAMPEÃO", fill=ACCENT, font=(FONT_MED, 9, "bold"))
+        cv.create_text(118, 46, anchor="w", text="SEU CAMPEÃO", fill=accent_now(), font=(FONT_MED, 9, "bold"))
         cv.create_text(116, 74, anchor="w", text=mine["name"], fill=FG, font=(FONT_HEAD, 24, "bold"))
         if mine.get("title"):
             cv.create_text(118, 101, anchor="w", text=mine["title"], fill=MUTED, font=(FONT, 10))
         t.window_create("end", window=cv)
         t.add("\n")
         return True
+
+    def portrait_photo(self, cid, skin, w, h, bg=SURFACE, then=None):
+        """Retrato do campeão (arte recortada em pé). Monta em segundo plano; devolve None até ficar pronto."""
+        if not HAVE_PIL or not cid:
+            return None
+        key = (int(cid), int(skin or 0), w, h, bg)
+        cache = self.__dict__.setdefault("_portraits", collections.OrderedDict())
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key] or None
+        pend = self.__dict__.setdefault("_portrait_pending", {})
+        if then:
+            pend.setdefault(key, []).append(then)
+        if len(pend.get(key, [])) > 1:
+            return None
+        pend.setdefault(key, [])
+
+        def work():
+            pil = None
+            try:
+                path = self.champs.splash_path(cid, skin)
+                if not path or (skin and not path.endswith(f"_{int(skin)}.jpg")):
+                    self.champs.ensure_splash(cid, skin)
+                    path = self.champs.splash_path(cid, skin)
+                if path:
+                    pil = portrait_pil(path, w, h, bg)
+            except Exception as e:
+                boot_log(f"retrato {cid}: {e!r}")
+
+            def done():
+                cbs = pend.pop(key, [])
+                cache[key] = ImageTk.PhotoImage(pil) if pil is not None else False
+                while len(cache) > 48:
+                    cache.popitem(last=False)
+                for cb in cbs:
+                    try:
+                        cb(cache[key])
+                    except Exception:
+                        pass
+            self.ui(done)
+        threading.Thread(target=work, daemon=True).start()
+        return None
+
+    def rank_icon(self, tier, size=22):
+        """Emblema oficial do elo se existir nos arquivos; senão uma joia desenhada na cor do elo."""
+        if not tier:
+            return None
+        em = self.emblem(tier, size)
+        if em:
+            return em
+        key = ("gem", tier, size)
+        if key not in self.icon_cache:
+            try:
+                self.icon_cache[key] = ImageTk.PhotoImage(rank_gem_pil(tier, size)) if HAVE_PIL else None
+            except Exception:
+                self.icon_cache[key] = None
+        return self.icon_cache[key]
+
+    def tier_badge(self, letter, color, size=34):
+        key = ("tier", letter, color, size)
+        if key not in self.icon_cache:
+            try:
+                self.icon_cache[key] = ImageTk.PhotoImage(tier_badge_pil(letter, color, size)) if HAVE_PIL else None
+            except Exception:
+                self.icon_cache[key] = None
+        return self.icon_cache[key]
+
+    def _portrait_slot(self, cv, x0, y0, cw, ch, cid, skin, bg):
+        """Coloca o retrato no canvas (ou um fundo provisório que é trocado quando a arte chegar)."""
+        ph_ = round_rect(cv, x0, y0, x0 + cw, y0 + ch, 14, fill=mix(bg, FG, 0.04), outline="")
+        item = cv.create_image(x0, y0, anchor="nw")
+
+        tag = f"tmp_{x0}_{y0}"
+
+        def put(img, it=item):
+            try:
+                if img and cv.winfo_exists():
+                    cv.itemconfigure(it, image=img)
+                    cv.delete(tag)
+            except tk.TclError:
+                pass
+        img = self.portrait_photo(cid, skin, cw, ch, bg, then=put) if cid else None
+        if img:
+            cv.itemconfigure(item, image=img)
+        elif cid:
+            ic = self.icon(cid, 56)
+            if ic:                                    # enquanto a arte não chega: o ícone no meio
+                cv.create_image(x0 + cw / 2, y0 + ch * 0.36, image=ic, tags=(tag,))
+        return item
+
+    def team_strip(self, t, team):
+        """Seleção estilo cliente do LoL: um cartão por aliado com a arte, elo, fase e o que mais importa."""
+        if not team:
+            return
+        W = max(700, t.winfo_width() - 46)
+        gap, n = 10, 5
+        cw = int((W - gap * (n - 1)) / n)
+        ch = 272
+        cv = tk.Canvas(t, width=W, height=ch, bg=BG, highlightthickness=0, bd=0)
+        rows = list(team)[:5]
+        for i in range(n):
+            x0 = i * (cw + gap)
+            r = rows[i] if i < len(rows) else None
+            if not r:
+                round_rect(cv, x0, 0, x0 + cw, ch, 14, fill=SURFACE, outline=BORDER)
+                continue
+            cid = int(r.get("champ") or 0)
+            me = r.get("is_me")
+            self._portrait_slot(cv, x0, 0, cw, ch, cid, r.get("skin") if me else 0, SURFACE)
+            if not cid:
+                cv.create_text(x0 + cw / 2, ch * 0.34, text="?", fill=mix(SURFACE, FG, 0.25),
+                               font=(FONT_HEAD, 40, "bold"))
+            edge = accent_now() if me else mix(BORDER, FG, 0.08)
+            round_rect(cv, x0 + 1, 1, x0 + cw - 1, ch - 1, 14, fill="", outline=edge, width=2 if me else 1)
+            # topo: rota e "VOCÊ"/"ESCOLHENDO"
+            xx = x0 + 10
+
+            def chip(x, y, text, fg, fill):
+                tt = cv.create_text(x + 7, y, anchor="nw", text=text, fill=fg, font=(FONT_MED, 7, "bold"))
+                b = cv.bbox(tt)
+                rr = round_rect(cv, b[0] - 7, b[1] - 2, b[2] + 7, b[3] + 2, 8, fill=fill, outline="")
+                cv.tag_raise(tt)
+                return b[2] + 12
+            if r.get("pos_pt") and r["pos_pt"] != "—":
+                xx = chip(xx, 10, r["pos_pt"].upper(), FG, mix(BG, SURFACE, 0.5))
+            if me:
+                xx = chip(xx, 10, "VOCÊ", BG, accent_now())
+            elif r.get("hover"):
+                xx = chip(xx, 10, "ESCOLHENDO", BG, ORANGE)
+            g = form_grade(r.get("wr"), r.get("n"))
+            if g:
+                bimg = self.tier_badge(g, GRADE_COLORS[g], 34)
+                if bimg:
+                    cv.create_image(x0 + cw - 10, 8, anchor="ne", image=bimg)
+                cv.create_text(x0 + cw - 27, 46, text="FASE", fill=MUTED, font=(FONT_MED, 6, "bold"))
+            # embaixo: campeão, jogador, elo e destaques
+            tw = cw - 20
+            name = (self.champs.name(cid) if cid else "Escolhendo…")
+            y = ch - 118
+            cv.create_text(x0 + 10, y, anchor="nw", text=name, fill=FG, width=tw, font=(FONT_HEAD, 13, "bold"))
+            pname = (r.get("name") or "").split("#")[0] or "—"
+            cv.create_text(x0 + 10, y + 24, anchor="nw", text=pname, width=tw,
+                           fill=accent_now() if me else (SUBTLE if r.get("hidden") else MUTED),
+                           font=(FONT_MED, 9, "bold" if me else "normal"))
+            yr = y + 46
+            em = self.rank_icon(r.get("tier"), 20) if r.get("tier") else None
+            rx = x0 + 10
+            if em:
+                cv.create_image(rx, yr - 2, anchor="nw", image=em)
+                rx += 26
+            rank = r.get("rank") or ("—" if not r.get("hidden") else "")
+            if rank:
+                cv.create_text(rx, yr + 2, anchor="nw", text=rank, fill=FG, width=tw - (rx - x0 - 10),
+                               font=(FONT, 8))
+            lines = []
+            if r.get("recent") and r["recent"] not in ("—",):
+                lines.append((r["recent"], FG if not r.get("loading") else SUBTLE))
+            fl = r.get("flag") or ""
+            if fl:
+                lines.append((fl, RED if "derrotas" in fl else GREEN if "vitórias" in fl else ORANGE))
+            elif r.get("on_champ"):
+                lines.append(("No campeão: " + r["on_champ"], MUTED))
+            yy = yr + 24
+            for text, col in lines[:2]:
+                it = cv.create_text(x0 + 10, yy, anchor="nw", text=text, fill=col, width=tw, font=(FONT, 8))
+                yy = cv.bbox(it)[3] + 2
+        t.window_create("end", window=cv)
+        t.add("\n")
 
     def aram_select_panel(self, t, v, mine):
         """Seleção de ARAM: qual campeão pegar (você x banco), build em imagens, runas e dicas — letras maiores."""
@@ -20522,50 +21814,64 @@ class App:
                          bg=SURFACE, fg=ORANGE, font=(FONT_MED, 10, "bold")).pack(anchor="w", pady=(4, 0), **pad)
             grid = tk.Frame(box, bg=SURFACE)
             grid.pack(anchor="w", pady=(10, 0), **pad)
-            cols = max(3, min(8, (W - 40) // 118))
+            cw, chh, gap = 122, 214, 10
+            cols = max(3, min(8, (W - 40) // (cw + gap)))
             lo = min(o["score"] for o in picks)
             hi = max(o["score"] for o in picks)
             aug_ids = []
-            for n, o in enumerate(picks[:12]):
+            shown = picks[:12]
+            nrows = (len(shown) + cols - 1) // cols
+            cv = tk.Canvas(grid, width=cols * (cw + gap) - gap, height=nrows * (chh + gap) - gap, bg=SURFACE,
+                           highlightthickness=0, bd=0)
+            cv.pack(anchor="w")
+            for n, o in enumerate(shown):
                 is_best = o.get("best")
-                edge = VIBRANT_GOLD if is_best else (ACCENT if o["mine"] else BORDER)
-                bg = mix(SURFACE, VIBRANT_GOLD, 0.10) if is_best else ELEV
-                card = tk.Frame(grid, bg=bg, highlightthickness=2 if (is_best or o["mine"]) else 1,
-                                highlightbackground=edge, width=110)
-                card.grid(row=n // cols, column=n % cols, padx=(0, 8), pady=(0, 8), sticky="n")
-                tag = "⭐ MELHOR" if is_best else ("SEU" if o["mine"] else f"{n + 1}º")
-                tk.Label(card, text=tag, bg=edge if (is_best or o["mine"]) else bg,
-                         fg=BG if (is_best or o["mine"]) else MUTED, font=(FONT_MED, 8, "bold")
-                         ).pack(fill="x")
-                tk.Label(card, image=self.icon(o["cid"], 58) or self.blank(58), bg=bg).pack(padx=12, pady=(8, 4))
-                tk.Label(card, text=o["name"][:13], bg=bg, fg=FG, font=(FONT_MED, 10, "bold")).pack()
+                x0, y0 = (n % cols) * (cw + gap), (n // cols) * (chh + gap)
+                self._portrait_slot(cv, x0, y0, cw, chh, o["cid"], 0, SURFACE)
+                edge = VIBRANT_GOLD if is_best else (accent_now() if o["mine"] else mix(BORDER, FG, 0.08))
+                round_rect(cv, x0 + 1, y0 + 1, x0 + cw - 1, y0 + chh - 1, 14, fill="", outline=edge,
+                           width=2 if (is_best or o["mine"]) else 1)
+                tag = "MELHOR" if is_best else ("SEU" if o["mine"] else f"{n + 1}º")
+                tcol = VIBRANT_GOLD if is_best else (accent_now() if o["mine"] else mix(BG, SURFACE, 0.5))
+                tt = cv.create_text(x0 + 16, y0 + 10, anchor="nw", text=tag, fill=BG if (is_best or o["mine"]) else FG,
+                                    font=(FONT_MED, 7, "bold"))
+                b = cv.bbox(tt)
+                round_rect(cv, b[0] - 7, b[1] - 2, b[2] + 7, b[3] + 2, 8, fill=tcol, outline="")
+                cv.tag_raise(tt)
                 tl, tc = o["tier"]
-                tk.Label(card, text=f"Tier {tl}" if tl != "?" else "sem dados", bg=mix(bg, tc, 0.22) if tl != "?" else bg,
-                         fg=tc if tl != "?" else MUTED, font=(FONT_MED, 8, "bold"), padx=6).pack(pady=(3, 0))
+                if tl != "?":
+                    bimg = self.tier_badge(tl, tc, 30)
+                    if bimg:
+                        cv.create_image(x0 + cw - 8, y0 + 7, anchor="ne", image=bimg)
+                yb = y0 + chh - 74
+                cv.create_text(x0 + cw / 2, yb, anchor="n", text=o["name"][:14], fill=FG,
+                               font=(FONT_HEAD, 11, "bold"))
                 au = o.get("aug")
                 if au and au.get("id"):
                     # melhor cartinha prismática deste campeão (dados da comunidade do patch)
-                    ar = tk.Frame(card, bg=bg)
-                    ar.pack(pady=(5, 0))
-                    acol = AUG_RARITY_COLOR.get("Prismático", VIBRANT_GOLD)
-                    self.aug_icon_box(ar, au["id"], 18, acol, bg).pack(side="left")
                     d_ = au.get("delta", 0)
-                    tk.Label(ar, text=f" {'+' if d_ >= 0 else ''}{d_:.1f}".replace(".", ","), bg=bg,
-                             fg=GREEN if d_ >= 2 else ORANGE if d_ >= 0 else RED, font=(FONT_MED, 8, "bold")
-                             ).pack(side="left")
+                    bd = self.aug_badge(au["id"], 18, "Prismático")
+                    txt = f"{'+' if d_ >= 0 else ''}{d_:.1f}".replace(".", ",")
+                    tid = cv.create_text(0, 0, text=txt, font=(FONT_MED, 8, "bold"),
+                                         fill=GREEN if d_ >= 2 else ORANGE if d_ >= 0 else RED, anchor="w")
+                    tw_ = cv.bbox(tid)[2] - cv.bbox(tid)[0]
+                    total = 24 + 4 + tw_
+                    ax = x0 + (cw - total) / 2
+                    if bd:
+                        cv.create_image(ax, yb + 33, anchor="w", image=bd)
+                    cv.coords(tid, ax + 28, yb + 33)
                     aug_ids.append(au["id"])
                     if au.get("strong", 0) >= 3:
-                        tk.Label(card, text="COMBOS FORTES", bg=mix(bg, GREEN, 0.18), fg=GREEN,
-                                 font=(FONT_MED, 7, "bold"), padx=4).pack(pady=(3, 0))
-                    tip = (f"{o['name']}: melhor prismática {au['name']} ({'+' if d_ >= 0 else ''}{d_:.1f} pts)"
-                           + (f" · {au['strong']} combos fortes" if au.get("strong") else "")).replace(".", ",")
-                    for w_ in (card, ar):
-                        w_.bind("<Enter>", lambda e, t_=tip: self.status.config(text=t_))
-                bar = tk.Canvas(card, width=86, height=8, bg=bg, highlightthickness=0)
-                bar.pack(pady=(6, 8))
+                        st_ = cv.create_text(x0 + cw / 2, yb + 52, text="COMBOS FORTES", fill=GREEN,
+                                             font=(FONT_MED, 6, "bold"))
+                        bb = cv.bbox(st_)
+                        round_rect(cv, bb[0] - 5, bb[1] - 1, bb[2] + 5, bb[3] + 1, 6, fill=mix(SURFACE, GREEN, 0.2),
+                                   outline="")
+                        cv.tag_raise(st_)
                 frac = 0.5 if hi == lo else (o["score"] - lo) / (hi - lo)
-                round_rect(bar, 0, 1, 86, 7, 3, fill=mix(bg, FG, 0.12), outline="")
-                round_rect(bar, 0, 1, max(8, 86 * (0.15 + 0.85 * frac)), 7, 3,
+                bx0, bx1, by_ = x0 + 14, x0 + cw - 14, y0 + chh - 12
+                round_rect(cv, bx0, by_, bx1, by_ + 5, 2, fill=mix(SURFACE, FG, 0.12), outline="")
+                round_rect(cv, bx0, by_, bx0 + max(6, (bx1 - bx0) * (0.15 + 0.85 * frac)), by_ + 5, 2,
                            fill=GREEN if is_best else (ACCENT if o["score"] >= 0 else RED), outline="")
             if aug_ids:
                 self.fetch_aug_icons(aug_ids, then=self._aug_redraw)
@@ -20988,7 +22294,7 @@ class App:
         try:
             sig = json.dumps([self.cs, self.me, self.phase, getattr(self, "win_loading", None),
                               getattr(self, "queue_info", None), t.winfo_width() // 40,
-                              (self.cfg.get("skin_by_champ") or {}), ASSET_GEN[0]], default=str, sort_keys=True)
+                              (self.cfg.get("skin_by_champ") or {}), ASSET_GEN[0], TINT], default=str, sort_keys=True)
         except Exception:
             sig = None
         if not force and sig is not None and sig == getattr(self, "_ov_sig", None):
@@ -21001,6 +22307,10 @@ class App:
         t.clear()
         self.root.after_idle(lambda: t.yview_moveto(keep))       # volta para onde você estava
         if self.phase == "ChampSelect":
+            try:
+                self.team_strip(t, (self.cs or {}).get("team") or [])
+            except Exception as e:
+                boot_log(f"faixa do time: {e!r}")
             self.bans_panel(t, (self.cs or {}).get("bans"))
         mine = (self.cs or {}).get("mine")
         if mine:

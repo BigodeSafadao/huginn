@@ -1,11 +1,12 @@
 {
- "versao": "4.12.2",
+ "versao": "4.13.0",
  "arquivo": "lol_pre_partida.py",
- "sha256": "c92a02c1de6c49cd39c0d55743f2f6491a6d1cc25e5a0994033059e4048f1eb5",
- "tamanho": 1293812,
+ "sha256": "f005484356c6c96b263ba2f3ee2982934b769935002a1349e6e58bc08cbaf18a",
+ "tamanho": 1348421,
  "novidades": [
-  "Voz mais natural: o coach passa a usar a Thalita, a voz feminina mais natural da Microsoft em português.",
-  "Fala um pouco mais calma (+2% em vez de +8%).",
-  "Frases com pontuação certa antes de falar: pausas e entonação mais humanas."
+  "Cartinhas viraram cartas: moldura de metal da raridade, brilho de arco-íris na prismática e a carta vira quando você marca que pegou.",
+  "Cartão da partida para compartilhar: no fim da partida (e no Histórico), salve a imagem ou copie para colar no WhatsApp/Discord.",
+  "Cor do campeão: na seleção e na partida, bordas e destaques ganham a cor da arte da sua skin (dá para desligar em Ajustes).",
+  "Seleção com cara do cliente do LoL: cartão de cada aliado com a arte, elo e fase; banco do ARAM em cartas."
  ]
 }
