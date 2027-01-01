@@ -169,6 +169,30 @@ class LCU:
 # ----------------------------------------------------------------------------
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SCRIPT_PATH = os.path.abspath(__file__)
+
+
+def _user_dir():
+    """Pasta dos SEUS dados (histórico, configurações, builds, foto), fora da pasta do app: apagar ou reinstalar o
+    app não apaga nada. No Windows: %APPDATA%\\Huginn."""
+    if os.environ.get("HUGINN_USER_DIR"):
+        base_dir = os.environ["HUGINN_USER_DIR"]
+    elif sys.platform == "win32" and os.environ.get("APPDATA"):
+        base_dir = os.path.join(os.environ["APPDATA"], "Huginn")
+    else:
+        base_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "Huginn")
+    try:
+        os.makedirs(base_dir, exist_ok=True)
+        probe = os.path.join(base_dir, ".teste")
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+        return base_dir
+    except OSError:
+        return APP_DIR                      # sem permissão: continua como antes, na pasta do app
+
+
+USER_DIR = _user_dir()
+USER_BACKUP_DIR = os.path.join(USER_DIR, "backups")
 DATA_DIR = os.path.join(APP_DIR, "dados_riot")
 DDRAGON = "https://ddragon.leagueoflegends.com"
 RIOT_STATIC = "https://static.developer.riotgames.com/docs/lol"
@@ -876,7 +900,7 @@ def time_ago(ms):
 # com o app aberto também guardam: PDL antes/depois, gráfico de ouro, eventos da
 # partida, o que o coach falou e as sugestões de build.
 # ----------------------------------------------------------------------------
-DB_PATH = os.path.join(APP_DIR, "meu_lol.db")
+DB_PATH = os.path.join(USER_DIR, "meu_lol.db")
 TIER_ORDER = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND",
               "MASTER", "GRANDMASTER", "CHALLENGER"]
 RANKED_QUEUE_TYPE = {420: "RANKED_SOLO_5x5", 440: "RANKED_FLEX_SR"}
@@ -7832,13 +7856,14 @@ def champion_tip_pool(champs, cid, tags=(), aram=False, caos=False):
 #   - avisa quando um campeão chega ao nível 6 (pico de poder);
 #   - manda você fazer jogadas ("vai gankar o meio", "dá flash").
 # ----------------------------------------------------------------------------
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "coach_config.json")
+CONFIG_PATH = os.path.join(USER_DIR, "coach_config.json")
 DEFAULT_CONFIG = {
     "global_hotkey": True,            # Ctrl+Shift+H mostra/esconde o app (Windows)
     "coach_ranked_only": False,       # coach de voz só em ranqueadas (Solo/Duo e Flex)
     "auto_page": True,
     "dash_collapsed": {},             # blocos do Painel minimizados (bloco -> True)
     "champ_tint": True,               # bordas e destaques com a cor do campeão da partida
+    "last_backup_ts": 0,              # último backup automático dos seus dados (a cada 15 dias)
     "reduce_motion": False,           # Ajustes → Reduzir animações (tudo parado, para PC mais fraco)
     "resume_page": "",                # página para voltar depois de uma atualização
     "update_online": True,            # procura versão nova no GitHub ao abrir o app
@@ -9258,7 +9283,7 @@ class BuildAdvisor:
 # ----------------------------------------------------------------------------
 # OVERLAYS — dados (calculados na thread do coach, 1x por segundo)
 # ----------------------------------------------------------------------------
-BUILDS_PATH = os.path.join(APP_DIR, "builds.json")
+BUILDS_PATH = os.path.join(USER_DIR, "builds.json")
 OBJ_SHORT = {"dragon": "Dragão", "elder": "Ancião", "grubs": "Larvas", "herald": "Arauto", "baron": "Barão"}
 OBJ_COLOR = {"dragon": "#e0703a", "elder": "#b9c7d6", "grubs": "#a35cd6", "herald": "#7d5cd6", "baron": "#a35cd6"}
 
@@ -11710,8 +11735,179 @@ def find_update(url="", online=False):
     return max(newer, key=lambda f: version_tuple(f[0]))
 
 
+USER_FILES = ("meu_lol.db", "coach_config.json", "builds.json")
+BACKUP_EVERY_DAYS = 15
+BACKUP_KEEP_AUTO = 4                  # 4 backups de 15 em 15 dias = uns 2 meses para trás
+BACKUP_KEEP_OTHER = 3                 # "antes da atualização" e "feito na mão"
+
+
+def migrate_user_data():
+    """Primeira vez na 4.15.1+: copia seus dados da pasta do app para a pasta do Windows (%APPDATA%\\Huginn).
+    Só copia o que ainda não existe lá; nada é apagado."""
+    if os.path.normcase(os.path.abspath(USER_DIR)) == os.path.normcase(os.path.abspath(APP_DIR)):
+        return []
+    moved = []
+    for name in USER_FILES:
+        src, dst = os.path.join(APP_DIR, name), os.path.join(USER_DIR, name)
+        if not os.path.exists(src) or os.path.exists(dst):
+            continue
+        try:
+            if name.endswith(".db"):
+                import sqlite3
+                a = sqlite3.connect(src)
+                b = sqlite3.connect(dst)
+                with b:
+                    a.backup(b)                     # cópia consistente, mesmo com o banco aberto
+                a.close()
+                b.close()
+            else:
+                shutil.copy2(src, dst)
+            moved.append(name)
+        except Exception as e:
+            boot_log(f"mudança de pasta ({name}): {e!r}")
+            try:
+                os.path.exists(dst) and os.remove(dst)
+            except OSError:
+                pass
+    src_p, dst_p = os.path.join(APP_DIR, "perfil"), os.path.join(USER_DIR, "perfil")
+    if os.path.isdir(src_p) and not os.path.isdir(dst_p):
+        try:
+            shutil.copytree(src_p, dst_p)
+            moved.append("perfil")
+        except Exception as e:
+            boot_log(f"mudança de pasta (perfil): {e!r}")
+    try:
+        with open(os.path.join(APP_DIR, "ONDE ESTAO MEUS DADOS.txt"), "w", encoding="utf-8") as f:
+            f.write("A partir da versão 4.15.1, o Huginn guarda o seu histórico, configurações, builds e foto\n"
+                    f"fora desta pasta, em:\n\n    {USER_DIR}\n\n"
+                    "Assim você pode apagar ou reinstalar o app sem perder nada.\n"
+                    "Backups automáticos (a cada 15 dias) ficam em:\n\n"
+                    f"    {USER_BACKUP_DIR}\n\n"
+                    "Se um dia precisar voltar um backup: Ajustes > Seus dados > Restaurar backup.\n")
+    except OSError:
+        pass
+    if moved:
+        boot_log(f"dados copiados para {USER_DIR}: {', '.join(moved)}")
+    return moved
+
+
+def apply_pending_restore():
+    """Restauração pedida em Ajustes: os arquivos do backup ficam em "restaurar" e entram antes do banco abrir."""
+    pend = os.path.join(USER_DIR, "restaurar")
+    if not os.path.isdir(pend):
+        return False
+    try:
+        backup_user_data("antes-de-restaurar")
+    except Exception as e:
+        boot_log(f"backup antes de restaurar: {e!r}")
+    ok = False
+    for name in os.listdir(pend):
+        src = os.path.join(pend, name)
+        dst = os.path.join(USER_DIR, name)
+        try:
+            if os.path.isdir(src):
+                if os.path.isdir(dst):
+                    shutil.rmtree(dst)
+                shutil.move(src, dst)
+            else:
+                for extra in ("-wal", "-shm"):
+                    if name.endswith(".db") and os.path.exists(dst + extra):
+                        os.remove(dst + extra)
+                os.replace(src, dst)
+            ok = True
+        except Exception as e:
+            boot_log(f"restaurar {name}: {e!r}")
+    shutil.rmtree(pend, ignore_errors=True)
+    boot_log("backup restaurado" if ok else "restauração sem arquivos")
+    return ok
+
+
+def backup_user_data(kind="automatico"):
+    """Backup geral dos seus dados num .zip em %APPDATA%\\Huginn\\backups. Devolve o caminho do arquivo."""
+    import zipfile
+    import sqlite3
+    os.makedirs(USER_BACKUP_DIR, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H%M%S")
+    path = os.path.join(USER_BACKUP_DIR, f"huginn_dados_{stamp}_{kind}.zip")
+    tmp_db = os.path.join(USER_BACKUP_DIR, f".copia_{stamp}.db")
+    added = 0
+    try:
+        with zipfile.ZipFile(path + ".parcial", "w", zipfile.ZIP_DEFLATED) as z:
+            if os.path.exists(DB_PATH):
+                a = sqlite3.connect(DB_PATH, timeout=15)
+                b = sqlite3.connect(tmp_db)
+                with b:
+                    a.backup(b)
+                a.close()
+                b.close()
+                z.write(tmp_db, "meu_lol.db")
+                added += 1
+            for p_ in (CONFIG_PATH, BUILDS_PATH):
+                if os.path.exists(p_):
+                    z.write(p_, os.path.basename(p_))
+                    added += 1
+            pdir = os.path.join(USER_DIR, "perfil")
+            if os.path.isdir(pdir):
+                for n in os.listdir(pdir):
+                    z.write(os.path.join(pdir, n), "perfil/" + n)
+            z.writestr("LEIA-ME.txt", f"Backup do Huginn {APP_VERSION} feito em {time.strftime('%d/%m/%Y %H:%M')} "
+                                      f"({kind}).\nPara voltar: Ajustes > Seus dados > Restaurar backup.\n")
+    finally:
+        try:
+            os.path.exists(tmp_db) and os.remove(tmp_db)
+        except OSError:
+            pass
+    if not added:
+        os.remove(path + ".parcial")
+        return None
+    os.replace(path + ".parcial", path)
+    prune_user_backups()
+    return path
+
+
+def open_folder(path):
+    """Abre a pasta no Explorador de Arquivos."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            subprocess.Popen(["xdg-open", path])
+    except Exception as e:
+        boot_log(f"abrir pasta: {e!r}")
+
+
+def list_user_backups():
+    if not os.path.isdir(USER_BACKUP_DIR):
+        return []
+    out = []
+    for n in os.listdir(USER_BACKUP_DIR):
+        mt = re.fullmatch(r"huginn_dados_(\d{4}-\d{2}-\d{2})_(\d{6})_(.+)\.zip", n)
+        if mt:
+            out.append((n, mt.group(3), os.path.getmtime(os.path.join(USER_BACKUP_DIR, n))))
+    return sorted(out, key=lambda x: x[2], reverse=True)
+
+
+def prune_user_backups():
+    """Guarda os 4 backups automáticos mais novos e os 3 mais novos de cada outro tipo."""
+    seen = {}
+    for n, kind, _ in list_user_backups():
+        seen.setdefault(kind, 0)
+        seen[kind] += 1
+        keep = BACKUP_KEEP_AUTO if kind == "automatico" else BACKUP_KEEP_OTHER
+        if seen[kind] > keep:
+            try:
+                os.remove(os.path.join(USER_BACKUP_DIR, n))
+            except OSError:
+                pass
+
+
 def install_update(path):
     """Confere o arquivo novo (precisa compilar), guarda o atual em backup e troca. Devolve a versão instalada."""
+    try:
+        backup_user_data("antes-da-atualizacao")          # seus dados ficam guardados antes de trocar de versão
+    except Exception as e:
+        boot_log(f"backup antes da atualização: {e!r}")
     text = open(path, encoding="utf-8").read()
     ver = read_version(text)
     if not ver or "def main(" not in text:
@@ -11911,7 +12107,7 @@ def single_instance_lock():
     return None
 
 
-APP_VERSION = "4.15.0"
+APP_VERSION = "4.15.1"
 
 try:
     import pystray
@@ -15407,6 +15603,7 @@ class App:
         self.root.after(6000, self.db_maintenance)
         self.root.after(2000, self.start_hotkey)
         self.root.after(8000, lambda: threading.Thread(target=self.folder_maintenance, daemon=True).start())
+        self.root.after(90000, self.auto_backup)             # backup geral a cada 15 dias
         self.root.after(30, self.load_cached_session)
         self.watch_window_move()
         IMG_CACHE["on"] = bool(self.cfg.get("image_cache") is not False)
@@ -20385,7 +20582,9 @@ class App:
     # ------------------------------------------------------------------
     def photo_path(self):
         rel = self.cfg.get("profile_photo") or ""
-        path = rel if os.path.isabs(rel) else os.path.join(APP_DIR, rel)
+        path = rel if os.path.isabs(rel) else os.path.join(USER_DIR, rel)
+        if rel and not os.path.exists(path) and not os.path.isabs(rel):
+            path = os.path.join(APP_DIR, rel)               # foto salva por versão antiga
         return path if rel and os.path.exists(path) else None
 
     def avatar(self, size, border=None):
@@ -20511,7 +20710,7 @@ class App:
         self.prof_msg.config(text="Conta do cliente preenchida. Clique em Salvar perfil.", fg=MUTED)
 
     def store_photo(self, src):
-        dest_dir = os.path.join(APP_DIR, "perfil")
+        dest_dir = os.path.join(USER_DIR, "perfil")
         os.makedirs(dest_dir, exist_ok=True)
         dest = os.path.join(dest_dir, "foto.png")
         if HAVE_PIL:
@@ -21168,6 +21367,92 @@ class App:
                         ic.config(image=img)
         except Exception:
             pass
+
+    # ---------- seus dados: backup e restauração ----------
+    def refresh_backup_msg(self, extra=""):
+        lab = getattr(self, "backup_msg", None)
+        if lab is None:
+            return
+        bks = list_user_backups()
+        last = self.cfg.get("last_backup_ts") or 0
+        if bks:
+            when = datetime.datetime.fromtimestamp(bks[0][2]).strftime("%d/%m/%Y às %H:%M")
+            nxt = datetime.datetime.fromtimestamp((last or time.time()) + BACKUP_EVERY_DAYS * 86400).strftime("%d/%m/%Y")
+            txt = (f"Último backup: {when}  ·  {len(bks)} guardado(s)  ·  próximo automático por volta de {nxt}. "
+                   f"O app faz um backup geral a cada {BACKUP_EVERY_DAYS} dias (guarda os {BACKUP_KEEP_AUTO} mais "
+                   "novos) e outro antes de cada atualização.")
+        else:
+            txt = (f"Ainda não há backup. O primeiro sai sozinho logo depois de abrir o app; depois, a cada "
+                   f"{BACKUP_EVERY_DAYS} dias e antes de cada atualização.")
+        try:
+            lab.config(text=(extra + "\n" if extra else "") + txt, fg=GREEN if extra.startswith("Backup feito") else MUTED)
+        except tk.TclError:
+            pass
+
+    def auto_backup(self):
+        last = self.cfg.get("last_backup_ts") or 0
+        if time.time() - last >= BACKUP_EVERY_DAYS * 86400:
+            self.run_backup("automatico")
+        self.root.after(6 * 3600 * 1000, self.auto_backup)    # confere de novo daqui a 6 horas (app aberto direto)
+
+    def run_backup(self, kind, announce=False):
+        def work():
+            try:
+                path = backup_user_data(kind)
+                err = None
+            except Exception as e:
+                path, err = None, e
+                boot_log(f"backup ({kind}): {e!r}")
+
+            def done():
+                if path and kind == "automatico":
+                    self.cfg.set("last_backup_ts", int(time.time()))
+                if announce:
+                    if path:
+                        self.refresh_backup_msg(f"Backup feito: {os.path.basename(path)}")
+                        self.toast("Backup feito", "Seus dados estão guardados na pasta de backups.", "ok", 3.0,
+                                   key="backup")
+                    else:
+                        self.refresh_backup_msg(f"Não deu para fazer o backup: {err}")
+                else:
+                    self.refresh_backup_msg()
+            self.ui(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def backup_now(self):
+        self.run_backup("manual", announce=True)
+
+    def restore_backup(self):
+        """Escolhe um backup; ele entra no lugar dos dados atuais quando o app reabrir (antes, um backup do que está
+        aí agora é feito, então dá para desfazer)."""
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(title="Escolha o backup do Huginn", initialdir=USER_BACKUP_DIR,
+                                          filetypes=[("Backup do Huginn", "*.zip")])
+        if not path:
+            return
+        import zipfile
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = [n for n in z.namelist() if n in USER_FILES or n.startswith("perfil/")]
+                if "meu_lol.db" not in names and "coach_config.json" not in names:
+                    raise ValueError("este arquivo não é um backup do Huginn")
+                when = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%d/%m/%Y %H:%M")
+                if not messagebox.askyesno(APP_TITLE, f"Voltar os seus dados para o backup de {when}?\n\n"
+                                                      "O app vai reabrir. Os dados de agora ficam guardados num "
+                                                      "backup \"antes de restaurar\", então dá para desfazer."):
+                    return
+                pend = os.path.join(USER_DIR, "restaurar")
+                shutil.rmtree(pend, ignore_errors=True)
+                os.makedirs(pend)
+                for n in names:
+                    dest = os.path.join(pend, *n.split("/"))
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    with z.open(n) as src, open(dest, "wb") as out:
+                        shutil.copyfileobj(src, out)
+        except Exception as e:
+            messagebox.showerror(APP_TITLE, f"Não deu para usar este backup:\n{e}")
+            return
+        self.restart_app()
 
     def share_player_name(self):
         name = (self.cfg.get("riot_id") or (self.me or {}).get("name") or "").strip()
@@ -21833,6 +22118,25 @@ class App:
             lbl.pack(side="right")
             if label == "Dados da Riot":
                 self.info_patch = lbl
+
+        self.section_title(page, "Seus dados", "Onde ficam o histórico e as configurações, e os backups",
+                           pady=(26, 14))
+        cd_, bd_ = make_card(page)
+        cd_.pack(fill="x")
+        tk.Label(bd_, text="Seus dados ficam fora da pasta do app, numa pasta do próprio Windows. Pode apagar ou "
+                           "reinstalar o Huginn à vontade que o histórico, o nível, as conquistas, as builds e as "
+                           "configurações continuam aqui:", bg=SURFACE, fg=FG, font=(FONT, 9), wraplength=860,
+                 justify="left").pack(anchor="w")
+        tk.Label(bd_, text=USER_DIR, bg=SURFACE, fg=ACCENT, font=(FONT_MONO, 9)).pack(anchor="w", pady=(4, 8))
+        self.backup_msg = tk.Label(bd_, text="", bg=SURFACE, fg=MUTED, font=(FONT, 9), wraplength=860, justify="left")
+        self.backup_msg.pack(anchor="w")
+        brow = tk.Frame(bd_, bg=SURFACE)
+        brow.pack(anchor="w", pady=(10, 0))
+        pill_button(brow, "Fazer backup agora", self.backup_now, icon="download", primary=True).pack(side="left")
+        pill_button(brow, "Abrir pasta dos dados", lambda: open_folder(USER_DIR),
+                    bg=SURFACE).pack(side="left", padx=8)
+        pill_button(brow, "Restaurar backup…", self.restore_backup, icon="refresh", bg=SURFACE).pack(side="left")
+        self.refresh_backup_msg()
 
         self.section_title(page, "Aparência", "Cor de destaque e fontes", pady=(26, 14))
         c1, b1 = make_card(page)
@@ -23919,6 +24223,11 @@ def main():
 
 def _main():
     demo = "--demo" in sys.argv
+    try:
+        migrate_user_data()
+        apply_pending_restore()
+    except Exception as e:
+        boot_log(f"pasta dos dados: {e!r}")
     prepare_fast_start()
     if detach_from_console():
         return                                     # a cópia nova (sem janela preta) segue daqui

@@ -1,12 +1,11 @@
 {
- "versao": "4.15.0",
+ "versao": "4.15.1",
  "arquivo": "lol_pre_partida.py",
- "sha256": "484b4483395698e4733cd12dbec17eb154f322c22138d5091e510359b5fedbb4",
- "tamanho": 1395057,
+ "sha256": "aabd5ddd5f0c47a9bc30cf5053204b63be6d2fc0495e09d8f381eb51c1ced78a",
+ "tamanho": 1409015,
  "novidades": [
-  "Temas prontos: Hextech, Noxus, Ionia e Shurima, com miniatura nos Ajustes (e o tema Claro corrigido).",
-  "Ícones próprios desenhados no lugar dos emojis; telas vazias com o corvo e uma dica do que fazer.",
-  "Gráficos com caixinha caprichada ao passar o mouse (campeão, resultado, KDA, PdL).",
-  "Abertura animada e ícone do app mais nítido na barra de tarefas."
+  "Seus dados (histórico, nível, conquistas, builds, configurações) agora ficam fora da pasta do app, em %APPDATA%\\Huginn: pode apagar ou reinstalar o app sem perder nada.",
+  "Backup automático geral a cada 15 dias (guarda os 4 mais novos) e outro antes de cada atualização.",
+  "Ajustes > Seus dados: fazer backup agora, abrir a pasta e restaurar um backup."
  ]
 }
